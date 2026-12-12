@@ -69,12 +69,16 @@ def load_profile(path):
 
 
 def save_profile(path, profile):
+    save_json(path, asdict(profile))
+
+
+def save_json(path, data):
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as handle:
         temporary = Path(handle.name)
         try:
             with handle:
-                json.dump(asdict(profile), handle, indent=2)
+                json.dump(data, handle, indent=2)
                 handle.write("\n")
                 handle.flush()
                 os.fsync(handle.fileno())

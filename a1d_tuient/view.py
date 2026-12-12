@@ -8,13 +8,10 @@ import unicodedata
 from .chat import clean
 from .core import APIError, CoreError
 
-PALETTE = ((255, 242, 242, 248, curses.COLOR_WHITE),
-           (212, 255, 121, 198, curses.COLOR_MAGENTA),
-           (141, 189, 147, 249, curses.COLOR_MAGENTA),
-           (215, 255, 184, 108, curses.COLOR_YELLOW),
-           (203, 255, 85, 85, curses.COLOR_RED),
-           (236, 40, 42, 54, curses.COLOR_BLACK))
-NORMAL, USER, CORE, NOTICE, ERROR = range(5)
+from .theme import CORE, ERROR, NORMAL, NOTICE, PALETTE, USER
+
+BASIC_COLORS = (curses.COLOR_WHITE, curses.COLOR_MAGENTA, curses.COLOR_MAGENTA,
+                curses.COLOR_YELLOW, curses.COLOR_RED, curses.COLOR_BLACK)
 
 
 def colors():
@@ -22,9 +19,9 @@ def colors():
         return [0] * 5, []
     curses.start_color()
     saved = []
-    slots = [value[0] if curses.COLORS >= 256 else value[4] for value in PALETTE]
+    slots = [value[0] for value in PALETTE] if curses.COLORS >= 256 else list(BASIC_COLORS)
     if curses.COLORS >= 256 and curses.can_change_color():
-        for index, (_, red, green, blue, _) in enumerate(PALETTE):
+        for index, (_, red, green, blue) in enumerate(PALETTE):
             slot = curses.COLORS - 1 - index
             original = curses.color_content(slot)
             try:
@@ -163,16 +160,16 @@ class View:
         self.screen.erase()
         try:
             if height < 4 or columns < 8:
-                self.put(0, "A1d_Tuient", NOTICE, width)
+                self.put(0, "A1d05", NOTICE, width)
             else:
                 project = self.project if isinstance(self.project, str) else "общий"
-                self.put(0, f"A1d_Tuient · {project}", NOTICE, width)
+                self.put(0, f"A1d05 · {project}", NOTICE, width)
                 for y, (_, line, style) in enumerate(rows[start:start + visible], 1):
                     self.put(y, line, style, width)
                 status, style = self.status
                 self.put(height - 2, status or "PgUp/PgDn · /exit", style, width)
-                tail = list(wrap(self.text, width - 4))[-1]
-                self.put(height - 1, "Вы> " + tail, NORMAL, width)
+                tail = list(wrap(self.text, width - 5))[-1]
+                self.put(height - 1, "a1d> " + tail, NORMAL, width)
             self.screen.refresh()
         except curses.error:
             pass

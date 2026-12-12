@@ -9,8 +9,10 @@
 **Linux, Termux, macOS**
 
 ```sh
-git clone "URL_РЕПОЗИТОРИЯ" A1d_Tuient && cd A1d_Tuient && python3 -m venv .venv && .venv/bin/python -m pip install --no-deps . && . .venv/bin/activate
+git clone "URL_РЕПОЗИТОРИЯ" A1d_Tuient && cd A1d_Tuient && sh install.sh
 ```
+
+Установщик настраивает PATH для Bash, sh и Zsh, включая Oh My Zsh. Откройте новую сессию после установки. Если Zsh запущен поверх другой оболочки, используйте `sh install.sh zsh`.
 
 **Windows CMD**
 
@@ -19,3 +21,5 @@ git clone "URL_РЕПОЗИТОРИЯ" A1d_Tuient && cd A1d_Tuient && py -3 -m v
 ```
 
 После установки запустите `a1d config` и вставьте адрес сервера, токен устройства и отпечаток, которые выдаст сам сервер Core, затем `a1d`. `a1d --plain` включает принудительный текстовый режим без темы. На Windows штатный Python использует текстовый режим.
+
+В панели используйте стрелки ↑/↓ и Enter. После ввода параметров выберите проверку соединения, чтобы активировать новую конфигурацию. Обновление использует теги GitHub-репозитория, из которого установлен клиент.

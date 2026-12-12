@@ -13,7 +13,7 @@ from .profile import ProfileError, load_profile, profile_path
 
 def output(event, value):
     if event == "project":
-        print("Проект:", clean(value) if isinstance(value, str) and value else "общий")
+        print("A1d05 ·", clean(value) if isinstance(value, str) and value else "общий")
     elif event == "record":
         print(("Core: " if value["role"] != "user" else "") + clean(value["content"]))
     elif event == "older":
@@ -30,11 +30,11 @@ def output(event, value):
 
 
 def chat(session):
-    print("A1d_Tuient · /exit · /sync · /older")
+    print("A1d05 · /exit · /sync · /older")
     session.start()
     while True:
         try:
-            message = input("Вы> " if sys.stdin.isatty() and sys.stdout.isatty() else "").strip()
+            message = input("a1d> " if sys.stdin.isatty() and sys.stdout.isatty() else "").strip()
         except (EOFError, KeyboardInterrupt):
             print()
             return 0
@@ -66,23 +66,27 @@ def main():
     args = parser.parse_args()
     path = profile_path()
     if args.command == "config":
-        return diagnose(path) if args.check else panel(path)
+        return diagnose(path) if args.check else panel(path, lambda: run_chat(path, args.plain))
     if sys.stdin.isatty() and not path.exists():
         try:
             if input("Настроить Core сейчас? [y/N] ").strip().lower() in {"y", "yes", "д", "да"}:
-                result = panel(path)
+                result = panel(path, lambda: run_chat(path, args.plain))
                 if result:
                     return result
         except (EOFError, KeyboardInterrupt):
             print()
             return 0
+    return run_chat(path, args.plain)
+
+
+def run_chat(path, plain):
     try:
         profile = load_profile(path)
         if profile is None:
             print("Настройте подключение командой a1d config.", file=sys.stderr)
             return 1
         session = Chat(Client(profile), output, Outbox(path.with_name("outbox.sqlite3"), profile))
-        if (not args.plain and sys.stdin.isatty() and sys.stdout.isatty()
+        if (not plain and sys.stdin.isatty() and sys.stdout.isatty()
                 and os.environ.get("TERM") not in {None, "", "dumb"}):
             try:
                 import curses
