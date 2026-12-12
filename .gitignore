@@ -1,0 +1,13 @@
+/docs/
+/AGENTS.md
+/CHANGELOG.md
+/.agents/
+/.codex/
+/.aws/
+/.venv/
+__pycache__/
+*.egg-info/
+/build/
+/dist/
+.env
+.env.*
