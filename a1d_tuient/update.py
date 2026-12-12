@@ -16,29 +16,28 @@ def git(*args):
                           timeout=90).stdout
 
 
-def normalize_source(raw):
-    match = re.fullmatch(r"(?:https://github\.com/|git@github\.com:)([\w.-]+/[\w.-]+)", raw,
-                         flags=re.ASCII)
-    if not match:
-        raise ValueError
-    return "https://github.com/" + match[1]
+MIRROR = "https://github.com/M4ryJ4ne/A1d_Tuient.git"
 
 
-def source(base):
-    return normalize_source((base / "source").read_text(encoding="utf-8").strip())
-
-
-def available(url):
-    current = tuple(map(int, __version__.split(".")))
-    releases = []
-    for line in git("ls-remote", "--tags", "--refs", url).splitlines():
-        match = re.fullmatch(r"[0-9a-f]{40,64}\s+refs/tags/(v?(\d+)\.(\d+)\.(\d+))", line)
-        if match:
-            tag, major, minor, patch = match.groups()
-            version = tuple(map(int, (major, minor, patch)))
-            if version > current:
-                releases.append((version, tag))
-    return max(releases, default=None)
+@contextmanager
+def available():
+    with TemporaryDirectory() as temporary:
+        checkout = Path(temporary) / "source"
+        git("clone", "--depth", "1", "--", MIRROR, str(checkout))
+        revision = git("-C", str(checkout), "rev-parse", "HEAD").strip()
+        version_file = git("-C", str(checkout), "show", "HEAD:a1d_tuient/__init__.py")
+        match = re.fullmatch(r'__version__ = "(\d+\.\d+\.\d+)"\s*', version_file)
+        if not match:
+            raise ValueError("Invalid mirror version")
+        version = match[1]
+        current = tuple(map(int, __version__.split(".")))
+        remote = tuple(map(int, version.split(".")))
+        marker = Path(sys.prefix) / "a1d-revision"
+        installed = marker.read_text(encoding="utf-8").strip() if marker.is_file() else None
+        if remote < current or remote == current and installed in {None, revision}:
+            yield None
+        else:
+            yield version, revision, checkout
 
 
 @contextmanager
@@ -51,7 +50,7 @@ def installation_lock(base):
         yield
 
 
-def activate(base, checkout, expected):
+def activate(base, checkout, expected, revision=None):
     launcher = base / "bin/a1d"
     launcher.parent.mkdir(exist_ok=True)
     environment = Path(mkdtemp(prefix="version-", dir=base))
@@ -63,6 +62,8 @@ def activate(base, checkout, expected):
         result = subprocess.check_output([command, "--version"], text=True, timeout=15)
         if result.strip() != f"a1d {expected}":
             raise ValueError("Unexpected installed version")
+        if revision:
+            (environment / "a1d-revision").write_text(revision + "\n", encoding="utf-8")
         with TemporaryDirectory(dir=base) as temporary:
             replacement = Path(temporary) / "a1d"
             replacement.symlink_to(command)
@@ -72,25 +73,19 @@ def activate(base, checkout, expected):
             shutil.rmtree(environment, ignore_errors=True)
 
 
-def install_release(base, url, release):
-    version, tag = release
-    expected = ".".join(map(str, version))
+def install_release(base, release):
+    version, revision, checkout = release
     with installation_lock(base):
         launcher = base / "bin/a1d"
         if not launcher.is_symlink() or launcher.resolve().parent.parent != Path(sys.prefix).resolve():
             raise ValueError("The active installation changed")
-        with TemporaryDirectory(dir=base) as temporary:
-            checkout = Path(temporary) / "source"
-            git("clone", "--depth", "1", "--branch", tag, "--", url, str(checkout))
-            activate(base, checkout, expected)
+        if git("-C", str(checkout), "rev-parse", "HEAD").strip() != revision:
+            raise ValueError("The update checkout changed")
+        activate(base, checkout, version, revision)
 
 
 def install_checkout(base, checkout):
     with installation_lock(base):
-        try:
-            url = normalize_source(git("-C", str(checkout), "remote", "get-url", "origin").strip())
-        except (OSError, subprocess.SubprocessError, ValueError):
-            url = None
         launcher = base / "bin/a1d"
         if launcher.is_symlink():
             reported = subprocess.run([launcher, "--version"], capture_output=True, text=True,
@@ -99,14 +94,13 @@ def install_checkout(base, checkout):
             active = tuple(map(int, match[1].split("."))) if match else ()
             if reported.returncode == 0 and active > tuple(map(int, __version__.split("."))):
                 return
-        activate(base, checkout, __version__)
-        if url:
-            with TemporaryDirectory(dir=base) as temporary:
-                replacement = Path(temporary) / "source"
-                replacement.write_text(url + "\n", encoding="utf-8")
-                os.replace(replacement, base / "source")
-        else:
-            (base / "source").unlink(missing_ok=True)
+        revision = None
+        try:
+            if not git("-C", str(checkout), "status", "--porcelain"):
+                revision = git("-C", str(checkout), "rev-parse", "HEAD").strip()
+        except (OSError, subprocess.SubprocessError):
+            pass
+        activate(base, checkout, __version__, revision)
 
 
 if __name__ == "__main__":

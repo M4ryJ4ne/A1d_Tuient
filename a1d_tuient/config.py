@@ -4,7 +4,7 @@ from pathlib import Path
 from subprocess import SubprocessError
 
 from . import __version__
-from .update import available, install_release, source
+from .update import available, install_release
 from .core import APIError, Client, CoreError
 from .profile import VALIDATORS, Profile, ProfileError, load_profile, save_json, save_profile
 from .theme import CORE, paint
@@ -134,8 +134,8 @@ class Settings:
         position = 0
         while True:
             options = [labels[0] + (": " + draft["server"] if draft.get("server") else ""),
-                       labels[1] + (" · ••••" if draft.get("token") else ""),
-                       labels[2] + (" · ••••" if draft.get("ca_sha256") else ""), back]
+                       labels[1],
+                       labels[2], back]
             position = choose(self.tr("Редактировать конфигурацию", "Edit configuration"), options, position)
             if position == 3:
                 return
@@ -161,16 +161,15 @@ class Settings:
         back = tr("Назад", "Back")
         base = Path.home() / ".local/share/a1d-tuient"
         try:
-            url = source(base)
-            release = available(url)
-            if release is None:
-                choose(tr("Новых версий нет.", "No newer releases."), [back])
-                return
-            version = ".".join(map(str, release[0]))
-            title = tr("Версия", "Version") + f" {__version__} → {version}"
-            if choose(title, [tr("Обновить", "Update"), back], 1) != 0:
-                return
-            install_release(base, url, release)
+            with available() as release:
+                if release is None:
+                    choose(tr("Обновлений нет.", "No updates."), [back])
+                    return
+                version, revision, _ = release
+                title = tr("Версия", "Version") + f" {__version__} → {version} ({revision[:8]})"
+                if choose(title, [tr("Обновить", "Update"), back], 1) != 0:
+                    return
+                install_release(base, release)
             choose(tr("Обновлено. Перезапустите a1d.", "Updated. Restart a1d."), [back])
         except (OSError, SubprocessError, ValueError):
             choose(tr("Обновление не выполнено. Проверьте установку и доступ к GitHub.",

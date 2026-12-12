@@ -44,14 +44,30 @@ def colors():
 @contextmanager
 def terminal_style(screen, timeout):
     styles, saved = colors()
+    _, previous_mouse = curses.mousemask(
+        curses.BUTTON1_CLICKED | curses.BUTTON1_RELEASED
+        | getattr(curses, "BUTTON4_PRESSED", 0) | getattr(curses, "BUTTON5_PRESSED", 0))
     try:
         screen.timeout(timeout)
         screen.bkgd(" ", styles[NORMAL])
         yield styles
     finally:
+        curses.mousemask(previous_mouse)
         screen.timeout(-1)
         for slot, original in saved:
             curses.init_color(slot, *original)
+
+
+def mouse_event():
+    try:
+        _, x, y, _, state = curses.getmouse()
+    except curses.error:
+        return -1, -1, 0
+    return x, y, state
+
+
+def clicked(state):
+    return state & (curses.BUTTON1_CLICKED | curses.BUTTON1_RELEASED)
 
 
 def cells(char):
@@ -106,6 +122,9 @@ class View:
         self.events = events
         self.commands = queue.Queue()
         self.records = []
+        self.layout_width = None
+        self.layout = {}
+        self.actions = {}
         self.anchor = None
         self.text = ""
         self.preview = ""
@@ -122,6 +141,7 @@ class View:
             self.records[:0] = value
         elif event == "reset":
             self.records.clear()
+            self.layout.clear()
             self.anchor = None
         elif event == "project":
             self.project = value
@@ -142,11 +162,17 @@ class View:
             self.stopped = True
 
     def rows(self, width):
+        if width != self.layout_width:
+            self.layout.clear()
+            self.layout_width = width
         rows = []
         for record in self.records:
             style = USER if record["role"] == "user" else CORE
-            rows.extend(((record["cursor"], index), line, style)
-                        for index, line in enumerate(wrap(record["content"], width)))
+            cursor = record["cursor"]
+            if cursor not in self.layout:
+                self.layout[cursor] = [((cursor, index), line, style)
+                                       for index, line in enumerate(wrap(record["content"], width))]
+            rows.extend(self.layout[cursor])
         if self.preview:
             rows.extend(((None, index), line, CORE)
                         for index, line in enumerate(wrap(self.preview, width)))
@@ -171,7 +197,9 @@ class View:
     def draw(self):
         height, columns = self.screen.getmaxyx()
         width = max(1, columns - 1)
-        visible = max(0, height - 3)
+        buttons = height >= 6 and width >= 24
+        visible = max(0, height - (4 if buttons else 3))
+        self.actions.clear()
         rows = self.rows(width)
         start = self.position(rows, visible)
         self.screen.erase()
@@ -183,6 +211,10 @@ class View:
                 self.put(0, f"A1d05 · {project}", NOTICE, width)
                 for y, (_, line, style) in enumerate(rows[start:start + visible], 1):
                     self.put(y, line, style, width)
+                if buttons:
+                    row = height - 3
+                    self.put(row, "[Отправить]  [Назад]", NOTICE, width)
+                    self.actions[row] = ((range(0, 11), "\n"), (range(13, 20), "exit"))
                 status, style = self.status
                 self.put(height - 2, status or "PgUp/PgDn · /exit", style, width)
                 tail = list(wrap(self.text, width - 5))[-1]
@@ -198,6 +230,19 @@ class View:
             self.commands.put((action, args))
 
     def control(self, key, rows, start, visible):
+        if key == curses.KEY_MOUSE:
+            x, y, state = mouse_event()
+            if clicked(state):
+                for columns, action in self.actions.get(y, ()):
+                    if x in columns:
+                        if action == "exit":
+                            return False
+                        key = action
+                        break
+            elif state & getattr(curses, "BUTTON4_PRESSED", 0):
+                key = curses.KEY_UP
+            elif state & getattr(curses, "BUTTON5_PRESSED", 0):
+                key = curses.KEY_DOWN
         if key in ("\n", "\r", curses.KEY_ENTER):
             message = self.text.strip()
             if message == "/exit":
@@ -238,16 +283,21 @@ class View:
         threading.Thread(target=run_commands, args=(self.session, self.commands, self.events, stopped),
                          daemon=True).start()
         try:
+            dirty = True
             while True:
                 while not self.events.empty():
                     self.apply(*self.events.get_nowait())
-                rows, start, visible = self.draw()
+                    dirty = True
+                if dirty:
+                    rows, start, visible = self.draw()
+                    dirty = False
                 try:
                     key = self.screen.get_wch()
                 except curses.error:
                     continue
                 if not self.control(key, rows, start, visible):
                     return 0
+                dirty = True
         finally:
             stopped.set()
             self.commands.put(None)

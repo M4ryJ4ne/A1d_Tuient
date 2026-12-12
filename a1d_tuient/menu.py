@@ -1,6 +1,6 @@
 import curses
 
-from .view import terminal_style, wrap
+from .view import clicked, mouse_event, terminal_style, wrap
 from .theme import CORE, NORMAL, USER
 
 
@@ -35,6 +35,15 @@ def draw(screen, title, options, selected):
                 return selected
             if key == "\x1b":
                 return choices[-1]
+            if key == curses.KEY_MOUSE:
+                x, y, state = mouse_event()
+                index = y - start + offset
+                if clicked(state) and 0 <= x < width - 1 and start <= y < height and index in choices:
+                    return index
+                if state & getattr(curses, "BUTTON4_PRESSED", 0):
+                    key = curses.KEY_UP
+                elif state & getattr(curses, "BUTTON5_PRESSED", 0):
+                    key = curses.KEY_DOWN
             if key in (curses.KEY_UP, curses.KEY_DOWN):
                 step = -1 if key == curses.KEY_UP else 1
                 selected = choices[(choices.index(selected) + step) % len(choices)]
