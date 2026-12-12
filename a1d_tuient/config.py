@@ -2,14 +2,11 @@ import json
 import sys
 from pathlib import Path
 from subprocess import SubprocessError
-import warnings
-from dataclasses import replace
-from getpass import GetPassWarning, getpass
 
 from . import __version__
 from .update import available, install_release, source
 from .core import APIError, Client, CoreError
-from .profile import Profile, ProfileError, load_profile, save_json, save_profile
+from .profile import VALIDATORS, Profile, ProfileError, load_profile, save_json, save_profile
 from .theme import CORE, paint
 
 
@@ -26,6 +23,7 @@ class Settings:
         self.path = path
         self.preferences = path.with_name("preferences.json")
         self.draft_path = path.with_name("connection-draft.json")
+        self.addresses_path = path.with_name("saved-addresses.json")
         self.language = read_settings(self.preferences).get("language", "ru")
 
     def tr(self, ru, en):
@@ -37,15 +35,13 @@ class Settings:
         if isinstance(error, APIError):
             return ("Core rejected the device token." if error.status in {401, 403}
                     else f"Core API error (HTTP {error.status}).")
-        text = str(error)
-        for fragment, translation in (
-            ("Отпечаток", "The CA fingerprint does not match."),
-            ("TLS", "TLS verification failed. Check the address, CA and device clock."),
-            ("публичную CA", "Core did not provide its public CA certificate."),
-            ("связаться", "Could not reach Core. Check the address, port and network."),
-        ):
-            if fragment in text:
-                return translation
+        if isinstance(error, CoreError):
+            return {
+                "fingerprint": "The CA fingerprint does not match.",
+                "tls": "TLS verification failed. Check the address, CA and device clock.",
+                "ca_download": "Core did not provide its public CA certificate.",
+                "network": "Could not reach Core. Check the address, port and network.",
+            }.get(error.code, "Core returned an invalid or unsupported response.")
         if isinstance(error, ProfileError):
             return "Invalid profile. Check the HTTPS address and port, device token and SHA-256 fingerprint."
         if isinstance(error, OSError):
@@ -61,13 +57,66 @@ class Settings:
             profile = current
         else:
             raise ProfileError(self.tr("Сначала настройте подключение.", "Configure the connection first."))
-        print(self.tr("Проверяемый адрес", "Checking address") + ": " + profile.server, flush=True)
+        label = (self.tr("Черновик", "Draft") if self.draft_path.is_file()
+                 else self.tr("Рабочий профиль", "Active profile"))
+        print(f"{label}: {profile.server}", flush=True)
         client = Client(profile)
         if client.initial_state is None:
             client.state()
         save_profile(self.path, client.profile)
         self.draft_path.unlink(missing_ok=True)
         return profile.server + " · " + self.tr("TLS и доступ к API Core подтверждены.", "TLS and Core API access verified.")
+
+    def edit_address(self, choose, draft):
+        tr = self.tr
+        back = tr("Назад", "Back")
+        title = tr("Адрес Core", "Core address")
+        addresses = read_settings(self.addresses_path).get("addresses", [])
+        if not isinstance(addresses, list):
+            addresses = []
+        valid = []
+        for value in addresses:
+            try:
+                address = VALIDATORS["server"](value)
+            except ProfileError:
+                continue
+            if address not in valid:
+                valid.append(address)
+        while True:
+            action = choose(title, [tr("Черновики", "Saved addresses"),
+                                    tr("Новый адрес", "New address"), back])
+            if action == 2:
+                return
+            if action == 0:
+                index = choose(tr("Черновики", "Saved addresses"), [*valid, back])
+                if index == len(valid):
+                    continue
+                address = valid[index]
+                action = choose(address, [tr("Выбрать", "Select"), tr("Удалить", "Delete"), back])
+                if action == 1:
+                    del valid[index]
+                    save_json(self.addresses_path, {"addresses": valid})
+                    continue
+                if action != 0:
+                    continue
+            else:
+                try:
+                    value = input(paint(title + ": ", CORE)).strip()
+                except (EOFError, KeyboardInterrupt):
+                    continue
+                if not value:
+                    continue
+                address = VALIDATORS["server"](value)
+                save = choose(tr("Сохранить в черновики?", "Save to saved addresses?"),
+                              [tr("Да", "Yes"), tr("Нет", "No"), back], 1)
+                if save == 2:
+                    continue
+                if save == 0 and address not in valid:
+                    save_json(self.addresses_path, {"addresses": [*valid, address]})
+            candidate = {**draft, "server": address}
+            save_json(self.draft_path, candidate)
+            draft.update(candidate)
+            return
 
     def edit(self, choose):
         fields = ("server", "token", "ca_sha256")
@@ -86,29 +135,23 @@ class Settings:
         while True:
             options = [labels[0] + (": " + draft["server"] if draft.get("server") else ""),
                        labels[1] + (" · ••••" if draft.get("token") else ""),
-                       labels[2] + (": " + draft["ca_sha256"] if draft.get("ca_sha256") else ""), back]
+                       labels[2] + (" · ••••" if draft.get("ca_sha256") else ""), back]
             position = choose(self.tr("Редактировать конфигурацию", "Edit configuration"), options, position)
             if position == 3:
                 return
-            prompt = paint(labels[position] + ": ", CORE)
             try:
-                if position == 1:
-                    with warnings.catch_warnings():
-                        warnings.simplefilter("error", GetPassWarning)
-                        value = getpass(prompt)
-                else:
-                    value = input(prompt).strip()
+                if position == 0:
+                    self.edit_address(choose, draft)
+                    continue
+                value = input(paint(labels[position] + ": ", CORE)).strip()
                 if not value:
                     continue
-                probe = Profile("https://localhost:443", "placeholder", "0" * 64)
                 field = fields[position]
-                validated = replace(probe, **{field: value})
-                draft[field] = getattr(validated, field)
-                save_json(self.draft_path, draft)
+                candidate = {**draft, field: VALIDATORS[field](value)}
+                save_json(self.draft_path, candidate)
+                draft.update(candidate)
             except (EOFError, KeyboardInterrupt):
                 continue
-            except GetPassWarning:
-                choose(self.tr("Для ввода токена нужен терминал.", "A terminal is required for token entry."), [back])
             except (ProfileError, OSError) as error:
                 choose(self.error(error), [back])
 

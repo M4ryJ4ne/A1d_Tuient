@@ -10,7 +10,9 @@ from urllib.parse import urlencode, urlsplit
 
 
 class CoreError(RuntimeError):
-    pass
+    def __init__(self, message, code=None):
+        super().__init__(message)
+        self.code = code
 
 
 class APIError(CoreError):
@@ -39,9 +41,9 @@ def exchange(profile, context, path, *, authenticated=False, data=None, accept="
         with connection.getresponse() as response:
             yield response
     except ssl.SSLCertVerificationError:
-        raise CoreError("TLS не подтвердил сертификат Core. Проверьте адрес, CA и время.") from None
+        raise CoreError("TLS не подтвердил сертификат Core. Проверьте адрес, CA и время.", "tls") from None
     except (OSError, http.client.HTTPException):
-        raise CoreError("Не удалось связаться с Core. Проверьте HTTPS-адрес, порт и сеть.") from None
+        raise CoreError("Не удалось связаться с Core. Проверьте HTTPS-адрес, порт и сеть.", "network") from None
     finally:
         connection.close()
 
@@ -64,7 +66,7 @@ def download_ca(profile):
     context.verify_mode = ssl.CERT_NONE
     status, body = request(profile, context, "/a1dos/ca.crt")
     if status != 200:
-        raise CoreError(f"Core не выдал публичную CA (HTTP {status}). Проверьте адрес и порт.")
+        raise CoreError(f"Core не выдал публичную CA (HTTP {status}). Проверьте адрес и порт.", "ca_download")
     try:
         return body.decode("ascii").strip()
     except UnicodeError:
@@ -80,7 +82,7 @@ def verified_context(profile, certificate):
     except (ValueError, binascii.Error):
         raise CoreError("Ожидается один корневой сертификат в формате PEM.") from None
     if hashlib.sha256(der).hexdigest() != profile.ca_sha256:
-        raise CoreError("Отпечаток CA не совпадает. Сверьте SHA-256 в панели Core.")
+        raise CoreError("Отпечаток CA не совпадает. Сверьте SHA-256 в панели Core.", "fingerprint")
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     try:
         context.load_verify_locations(cadata=certificate)

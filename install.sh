@@ -1,7 +1,6 @@
 set -eu
 project=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 base="$HOME/.local/share/a1d-tuient"
-venv="$base/venv"
 if ! command -v python3 >/dev/null || ! python3 -c 'import venv' 2>/dev/null; then
     if command -v pkg >/dev/null; then
         pkg install -y python python-pip
@@ -10,16 +9,7 @@ if ! command -v python3 >/dev/null || ! python3 -c 'import venv' 2>/dev/null; th
         exit 1
     fi
 fi
-python3 -m venv "$venv"
-"$venv/bin/python" -m pip install --no-deps "$project"
-mkdir -p "$base/bin"
-ln -sfn ../venv/bin/a1d "$base/bin/a1d"
-origin=$(git -C "$project" remote get-url origin 2>/dev/null || :)
-case "$origin" in
-    https://github.com/*|git@github.com:*)
-        printf '%s\n' "$origin" > "$base/source"
-        ;;
-esac
+(cd "$project" && python3 -B -m a1d_tuient.update "$base")
 path_line='export PATH="$HOME/.local/share/a1d-tuient/bin:$PATH"'
 add_path() {
     if ! grep -Fqx -- "$path_line" "$1" 2>/dev/null; then

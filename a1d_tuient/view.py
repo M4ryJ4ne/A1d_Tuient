@@ -1,4 +1,5 @@
 import curses
+from contextlib import contextmanager
 import locale
 import queue
 import sqlite3
@@ -40,6 +41,19 @@ def colors():
     return styles, saved
 
 
+@contextmanager
+def terminal_style(screen, timeout):
+    styles, saved = colors()
+    try:
+        screen.timeout(timeout)
+        screen.bkgd(" ", styles[NORMAL])
+        yield styles
+    finally:
+        screen.timeout(-1)
+        for slot, original in saved:
+            curses.init_color(slot, *original)
+
+
 def cells(char):
     if unicodedata.combining(char):
         return 0
@@ -59,11 +73,11 @@ def wrap(text, width):
     yield "".join(line)
 
 
-def run_commands(session, commands, events):
+def run_commands(session, commands, events, stopped):
     action = session.start
     args = ()
     background = False
-    while True:
+    while not stopped.is_set():
         try:
             action(*args)
         except (CoreError, OSError, sqlite3.Error) as error:
@@ -75,7 +89,10 @@ def run_commands(session, commands, events):
         if not background:
             events.put(("ready", None))
         try:
-            action, args = commands.get(timeout=5)
+            command = commands.get(timeout=5)
+            if command is None:
+                return
+            action, args = command
             background = False
         except queue.Empty:
             action, args = session.sync, ()
@@ -83,7 +100,7 @@ def run_commands(session, commands, events):
 
 
 class View:
-    def __init__(self, screen, session, events):
+    def __init__(self, screen, session, events, styles):
         self.screen = screen
         self.session = session
         self.events = events
@@ -96,7 +113,7 @@ class View:
         self.status = ("Подключение…", NOTICE)
         self.ready = False
         self.stopped = False
-        self.styles, self.saved_colors = colors()
+        self.styles = styles
 
     def apply(self, event, value):
         if event == "record":
@@ -217,9 +234,8 @@ class View:
         return True
 
     def run(self):
-        self.screen.bkgd(" ", self.styles[NORMAL])
-        self.screen.timeout(100)
-        threading.Thread(target=run_commands, args=(self.session, self.commands, self.events),
+        stopped = threading.Event()
+        threading.Thread(target=run_commands, args=(self.session, self.commands, self.events, stopped),
                          daemon=True).start()
         try:
             while True:
@@ -233,12 +249,16 @@ class View:
                 if not self.control(key, rows, start, visible):
                     return 0
         finally:
-            for slot, original in self.saved_colors:
-                curses.init_color(slot, *original)
+            stopped.set()
+            self.commands.put(None)
 
 
 def fullscreen(session):
     locale.setlocale(locale.LC_ALL, "")
     events = queue.Queue()
     session.output = lambda event, value: events.put((event, value))
-    return curses.wrapper(lambda screen: View(screen, session, events).run())
+    def display(screen):
+        with terminal_style(screen, 100) as styles:
+            return View(screen, session, events, styles).run()
+
+    return curses.wrapper(display)

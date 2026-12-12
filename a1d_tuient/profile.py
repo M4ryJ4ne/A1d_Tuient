@@ -20,33 +20,48 @@ class Profile:
     ca_pem: str | None = None
 
     def __post_init__(self):
-        try:
-            address = urlsplit(self.server)
-            host, port = address.hostname, address.port
-            if (address.scheme != "https" or not host or port is None or port == 0
-                    or address.username is not None or address.path not in ("", "/")
-                    or re.search(r"[\s\x00-\x1f\x7f?#\\%]", self.server)):
-                raise ValueError
-            try:
-                ipaddress.ip_address(host)
-            except ValueError:
-                labels = host.rstrip(".").split(".")
-                if not all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
-                           for label in labels):
-                    raise ValueError
-            authority = f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
-            if address.netloc.lower() != authority:
-                raise ValueError
-        except (ValueError, TypeError, AttributeError):
-            raise ProfileError("Укажите HTTPS-адрес с портом, например https://core.example:8443.") from None
-        if not isinstance(self.token, str) or not re.fullmatch(r"[!-~]+", self.token):
-            raise ProfileError("Нужен непустой токен устройства без пробелов.")
-        if not isinstance(self.ca_sha256, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", self.ca_sha256):
-            raise ProfileError("Отпечаток CA должен содержать 64 шестнадцатеричных символа.")
+        for name, validator in VALIDATORS.items():
+            object.__setattr__(self, name, validator(getattr(self, name)))
         if self.ca_pem is not None and not isinstance(self.ca_pem, str):
             raise ProfileError("Неверный формат сохранённого сертификата CA.")
-        object.__setattr__(self, "server", f"https://{authority}")
-        object.__setattr__(self, "ca_sha256", self.ca_sha256.lower())
+
+
+def validate_server(value):
+    try:
+        address = urlsplit(value)
+        host, port = address.hostname, address.port
+        if (address.scheme != "https" or not host or port is None or port == 0
+                or address.username is not None or address.path not in ("", "/")
+                or re.search(r"[\s\x00-\x1f\x7f?#\\%]", value)):
+            raise ValueError
+        try:
+            ipaddress.ip_address(host)
+        except ValueError:
+            labels = host.rstrip(".").split(".")
+            if not all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
+                       for label in labels):
+                raise ValueError
+        authority = f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+        if address.netloc.lower() != authority:
+            raise ValueError
+    except (ValueError, TypeError, AttributeError):
+        raise ProfileError("Укажите HTTPS-адрес с портом, например https://core.example:8443.") from None
+    return f"https://{authority}"
+
+
+def validate_token(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[!-~]+", value):
+        raise ProfileError("Нужен непустой токен устройства без пробелов.")
+    return value
+
+
+def validate_fingerprint(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", value):
+        raise ProfileError("Отпечаток CA должен содержать 64 шестнадцатеричных символа.")
+    return value.lower()
+
+
+VALIDATORS = {"server": validate_server, "token": validate_token, "ca_sha256": validate_fingerprint}
 
 
 def profile_path():

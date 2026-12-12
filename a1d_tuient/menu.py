@@ -1,6 +1,6 @@
 import curses
 
-from .view import colors, wrap
+from .view import terminal_style, wrap
 from .theme import CORE, NORMAL, USER
 
 
@@ -9,10 +9,8 @@ def choose(title, options, selected=0):
 
 
 def draw(screen, title, options, selected):
-    styles, saved = colors()
     choices = [index for index, label in enumerate(options) if label]
-    screen.bkgd(" ", styles[NORMAL])
-    try:
+    with terminal_style(screen, -1) as styles:
         while True:
             screen.erase()
             height, width = screen.getmaxyx()
@@ -27,7 +25,10 @@ def draw(screen, title, options, selected):
                               curses.A_REVERSE if active else 0))
             for row, text, style, attribute in lines:
                 if text and row < height and width > 2:
-                    screen.addstr(row, 0, next(wrap(text, width - 1)), styles[style] | attribute)
+                    try:
+                        screen.addstr(row, 0, next(wrap(text, width - 1)), styles[style] | attribute)
+                    except curses.error:
+                        pass
             screen.refresh()
             key = screen.get_wch()
             if key in ("\n", "\r", curses.KEY_ENTER):
@@ -37,6 +38,3 @@ def draw(screen, title, options, selected):
             if key in (curses.KEY_UP, curses.KEY_DOWN):
                 step = -1 if key == curses.KEY_UP else 1
                 selected = choices[(choices.index(selected) + step) % len(choices)]
-    finally:
-        for slot, original in saved:
-            curses.init_color(slot, *original)
