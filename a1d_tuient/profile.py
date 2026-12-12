@@ -51,7 +51,11 @@ class Profile:
 
 def profile_path():
     root = Path(os.environ.get("XDG_CONFIG_HOME", str(Path.home() / ".config")))
-    return root / "a1d05-cli" / "profile.json"
+    current = root / "a1d-tuient" / "profile.json"
+    previous = root / "a1d05-cli" / "profile.json"
+    if not current.exists() and previous.is_file():
+        return previous
+    return current
 
 
 def load_profile(path):

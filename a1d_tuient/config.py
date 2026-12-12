@@ -51,7 +51,7 @@ def panel(path):
         current = None
     status = "ещё не проверено"
     while True:
-        print("\nA1dOS · настройки клиента")
+        print("\nA1d_Tuient · настройки клиента")
         print(f"Core: {current.server}" if current else "Профиль ещё не настроен.")
         if current:
             print(f"Состояние: {status}")

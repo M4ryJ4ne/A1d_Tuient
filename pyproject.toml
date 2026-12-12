@@ -3,16 +3,16 @@ requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "a1d05-cli"
+name = "A1d_Tuient"
 dynamic = ["version"]
 description = "Terminal client for A1dOS Core"
 requires-python = ">=3.10"
 
 [project.scripts]
-a1d = "a1d_cli.__main__:main"
+a1d = "a1d_tuient.__main__:main"
 
 [tool.setuptools]
-packages = ["a1d_cli"]
+packages = ["a1d_tuient"]
 
 [tool.setuptools.dynamic]
-version = {attr = "a1d_cli.__version__"}
+version = {attr = "a1d_tuient.__version__"}

@@ -163,10 +163,10 @@ class View:
         self.screen.erase()
         try:
             if height < 4 or columns < 8:
-                self.put(0, "A1dOS", NOTICE, width)
+                self.put(0, "A1d_Tuient", NOTICE, width)
             else:
                 project = self.project if isinstance(self.project, str) else "общий"
-                self.put(0, f"A1dOS · {project}", NOTICE, width)
+                self.put(0, f"A1d_Tuient · {project}", NOTICE, width)
                 for y, (_, line, style) in enumerate(rows[start:start + visible], 1):
                     self.put(y, line, style, width)
                 status, style = self.status

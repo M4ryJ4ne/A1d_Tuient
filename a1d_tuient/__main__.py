@@ -30,7 +30,7 @@ def output(event, value):
 
 
 def chat(session):
-    print("A1dOS · /exit · /sync · /older")
+    print("A1d_Tuient · /exit · /sync · /older")
     session.start()
     while True:
         try:
@@ -57,7 +57,7 @@ def chat(session):
 
 
 def main():
-    parser = argparse.ArgumentParser(prog="a1d", description="Терминальный клиент A1dOS")
+    parser = argparse.ArgumentParser(prog="a1d", description="A1d_Tuient — терминальный клиент A1dOS Core")
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     parser.add_argument("--plain", action="store_true", help="Текстовый режим")
     commands = parser.add_subparsers(dest="command")
