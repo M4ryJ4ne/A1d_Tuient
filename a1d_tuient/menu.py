@@ -1,6 +1,5 @@
 import curses
 
-from .theme import CORE, NORMAL, NOTICE, USER
 from .view import clicked, mouse_event, wrap
 
 
@@ -14,7 +13,7 @@ class Menu:
         height, width = self.screen.getmaxyx()
         if not text or row >= height or width < 3:
             return
-        attribute = self.styles[style] | (curses.A_REVERSE if active else 0)
+        attribute = self.styles.attr(style) | (curses.A_REVERSE if active else 0)
         try:
             self.screen.addstr(row, 0, next(wrap(text, width - 1)), attribute)
         except curses.error:
@@ -25,7 +24,7 @@ class Menu:
         height, width = self.screen.getmaxyx()
         lines = list(wrap(title, max(1, width - 1)))[:max(0, height - reserved)]
         for row, line in enumerate(lines):
-            self.put(row, line, CORE)
+            self.put(row, line, "core")
         return len(lines)
 
     def progress(self, message):
@@ -45,10 +44,10 @@ class Menu:
                 if options[index] and width >= 3 and row < height:
                     targets[row] = index
                     active = index == selected
-                    self.put(row, options[index], USER if active else NORMAL, active)
+                    self.put(row, options[index], "user" if active else "normal", active)
             if footer:
                 hint = "↑↓ · Enter · Tap" if self.english else "↑↓ · Enter · Касание"
-                self.put(height - 1, hint, NOTICE)
+                self.put(height - 1, hint, "notice")
             self.screen.refresh()
             key = self.screen.get_wch()
             if key in ("\n", "\r", curses.KEY_ENTER):
@@ -75,14 +74,14 @@ class Menu:
             height, columns = self.screen.getmaxyx()
             width = max(1, columns - 1)
             start = self.heading(title, 4)
-            self.put(start, back, NOTICE)
-            self.put(height - 1, save, USER)
+            self.put(start, back, "notice")
+            self.put(height - 1, save, "user")
             room = max(1, height - start - 2)
             lines = list(wrap(text + " ", width))
             line, column = divmod(cursor, width)
             offset = max(0, line - room + 1)
             for row, content in enumerate(lines[offset:offset + room], start + 1):
-                self.put(row, content, NORMAL)
+                self.put(row, content, "normal")
             try:
                 self.screen.move(min(height - 1, start + 1 + line - offset), column)
             except curses.error:

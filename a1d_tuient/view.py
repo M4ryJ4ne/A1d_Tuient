@@ -1,60 +1,31 @@
 import curses
-from contextlib import contextmanager
 import queue
 import sqlite3
 import threading
-import unicodedata
+from contextlib import contextmanager
 
-from .chat import clean
 from .core import APIError, CoreError
-
-from .theme import CORE, ERROR, NORMAL, NOTICE, PALETTE, USER
-
-BASIC_COLORS = (curses.COLOR_WHITE, curses.COLOR_MAGENTA, curses.COLOR_MAGENTA,
-                curses.COLOR_YELLOW, curses.COLOR_RED, curses.COLOR_BLACK)
-
-
-def colors():
-    if not curses.has_colors():
-        return [0] * 5, []
-    curses.start_color()
-    saved = []
-    slots = [value[0] for value in PALETTE] if curses.COLORS >= 256 else list(BASIC_COLORS)
-    if curses.COLORS >= 256 and curses.can_change_color():
-        for index, (_, red, green, blue) in enumerate(PALETTE):
-            slot = curses.COLORS - 1 - index
-            original = curses.color_content(slot)
-            try:
-                curses.init_color(slot, *(round(value * 1000 / 255) for value in (red, green, blue)))
-            except curses.error:
-                continue
-            slots[index] = slot
-            saved.append((slot, original))
-    styles = [0] * 5
-    for index, slot in enumerate(slots[:-1], 1):
-        try:
-            curses.init_pair(index, slot, slots[-1])
-            styles[index - 1] = curses.color_pair(index)
-        except curses.error:
-            pass
-    return styles, saved
+from .keyboard import TermuxKeyboard
+from .sidebar import Sidebar
+from .text import cells, clean, width
+from .theme import Dracula, ENTER, paint
+from .transcript import Transcript
 
 
 @contextmanager
 def terminal_style(screen, timeout):
-    styles, saved = colors()
+    styles = Dracula()
     _, previous_mouse = curses.mousemask(
         curses.BUTTON1_CLICKED | curses.BUTTON1_RELEASED
         | getattr(curses, "BUTTON4_PRESSED", 0) | getattr(curses, "BUTTON5_PRESSED", 0))
     try:
         screen.timeout(timeout)
-        screen.bkgd(" ", styles[NORMAL])
+        screen.bkgd(" ", styles.attr("normal"))
         yield styles
     finally:
         curses.mousemask(previous_mouse)
         screen.timeout(-1)
-        for slot, original in saved:
-            curses.init_color(slot, *original)
+        styles.close()
 
 
 def mouse_event():
@@ -69,17 +40,11 @@ def clicked(state):
     return state & (curses.BUTTON1_CLICKED | curses.BUTTON1_RELEASED)
 
 
-def cells(char):
-    if unicodedata.combining(char):
-        return 0
-    return 2 if unicodedata.east_asian_width(char) in {"W", "F"} else 1
-
-
-def wrap(text, width):
+def wrap(text, columns):
     line, used = [], 0
     for char in clean(text).expandtabs(4):
         size = cells(char)
-        if char == "\n" or used + size > width:
+        if char == "\n" or used + size > columns:
             yield "".join(line)
             line, used = [], 0
         if char != "\n":
@@ -90,12 +55,14 @@ def wrap(text, width):
 
 def run_commands(session, commands, events, stopped):
     action = session.start
-    args = ()
+    args, kwargs = (), {}
     background = False
     waiting = False
     while not stopped.is_set():
         try:
-            pending = action(*args) is False
+            pending = action(*args, **kwargs) is False
+            if background:
+                events.put(("connected", None))
         except (CoreError, OSError, sqlite3.Error) as error:
             pending = False
             message = str(error) if isinstance(error, CoreError) else "Local message queue error."
@@ -112,199 +79,286 @@ def run_commands(session, commands, events, stopped):
             command = commands.get(timeout=5)
             if command is None:
                 return
-            action, args = command
+            action, args, kwargs = command
             background = False
         except queue.Empty:
-            action, args = session.sync, ()
+            action, args, kwargs = session.sync, (), {}
             background = True
 
 
-class View:
+class View(Sidebar):
     def __init__(self, screen, session, events, styles):
         self.screen = screen
         self.session = session
         self.events = events
-        self.commands = queue.Queue()
-        self.records = []
-        self.layout_width = None
-        self.layout = []
-        self.preview_rows = 0
-        self.actions = {}
-        self.anchor = None
-        self.text = ""
-        self.preview = ""
-        self.project = None
-        self.stage = "Connecting…"
-        self.status = ("", NOTICE)
-        self.ready = False
-        self.stopped = False
         self.styles = styles
+        self.commands = queue.Queue()
+        self.keyboard = TermuxKeyboard(screen)
+        self.init_sidebar()
+        self.history = Transcript()
+        self.incoming = []
+        self.actions = []
+        self.project = None
+        self.input = ""
+        self.position = self.offset = 0
+        self.ready = self.stopped = self.error = False
+        self.more = "history.before" in session.client.features
+        self.stage = "Connecting…"
+        self.notice = ""
 
     def apply(self, event, value):
-        if event == "record":
-            self.records.append(value)
-            if self.layout_width is not None:
-                self.clear_preview_rows()
-                self.layout.extend(self.record_rows(value))
+        history = self.history
+        if event == "snapshot":
+            slug, info, entries = value
+            self.projects = info["projects"]
+            self.pinned = info.get("pinned")
+            self.modules = info.get("modules", [])
+            self.task_count = info.get("tasks", 0)
+            if slug != self.project:
+                history.reset()
+                self.card = None
+            self.project = slug
+            if not self.focus:
+                self.selected = next((i for i, pair in enumerate(self.options()) if pair[0] == slug), 0)
+            history.replace_latest(entries)
+            history.preview = []
+            if (slug and history.pending and len(self.incoming) == 2
+                    and self.incoming[0]["content"] == history.pending
+                    and self.incoming[-1]["role"] == "assistant"
+                    and self.incoming[-1]["cursor"] not in history.items):
+                history.preview = self.incoming
+            self.incoming = []
+            if len(history.items) <= 100:
+                self.more = len(entries) == 100 and "history.before" in self.session.client.features
+        elif event == "card":
+            if value[0] == self.project:
+                self.card, self.tab = value[1], 0
+                self.render_card()
+        elif event == "record":
+            if self.views:
+                self.incoming = (self.incoming + [value])[-2:]
+            else:
+                history.merge([value])
         elif event == "older":
-            self.records[:0] = value
-            if self.layout_width is not None:
-                self.layout[:0] = [row for record in value for row in self.record_rows(record)]
+            history.merge(value, older=True)
+            self.more = len(value) == 100
+        elif event in ("latest", "newer"):
+            if event == "latest":
+                history.reset()
+            history.merge(value, newer=True)
+            history.detached = event == "newer" and len(value) == 100
+            self.more = "history.before" in self.session.client.features
+            if not history.detached and not value:
+                history.follow = True
         elif event == "reset":
-            self.records.clear()
-            self.layout.clear()
-            self.preview_rows = 0
-            self.anchor = None
-        elif event == "project":
+            history.reset()
+            self.incoming = []
+            self.more = "history.before" in self.session.client.features
+        elif event == "project" and not self.views:
             self.project = value
         elif event == "delta":
-            self.preview = (self.preview + value)[-12000:]
+            history.draft = (history.draft + value)[-12000:]
         elif event == "stream_end":
-            self.preview = ""
+            history.draft = ""
         elif event == "status":
             stages = {"planning": "Planning…", "verification": "Checking…",
                       "tool": "Running tool…", "task": "Running task…"}
             self.stage = stages.get(value, self.stage)
         elif event == "pending":
-            self.status = ("", NOTICE)
             self.stage = "Waiting for Core…"
             self.ready = False
-        elif event == "complete":
+        elif event in ("complete", "ready"):
+            history.pending, history.draft = None, ""
             self.stage = ""
-            self.status = ("", NOTICE)
-        elif event in {"notice", "error"}:
+            if event == "complete":
+                self.notice, self.error = "", False
+            else:
+                self.ready = True
+        elif event in ("notice", "error"):
             self.stage = ""
-            self.status = (value, ERROR if event == "error" else NOTICE)
-        elif event == "ready":
-            self.ready = True
-            self.stage = ""
+            self.notice, self.error = value, event == "error"
+        elif event == "connected" and self.error:
+            self.notice, self.error = "", False
         elif event == "stopped":
             self.stopped = True
 
-    def record_rows(self, record):
-        style = USER if record["role"] == "user" else CORE
-        for index, line in enumerate(wrap(record["content"], self.layout_width)):
-            yield (record["cursor"], index), line, style
-
-    def clear_preview_rows(self):
-        if self.preview_rows:
-            del self.layout[-self.preview_rows:]
-            self.preview_rows = 0
-
-    def rows(self, width):
-        self.clear_preview_rows()
-        if self.layout_width != width:
-            self.layout_width = width
-            self.layout = [row for record in self.records for row in self.record_rows(record)]
-        if self.preview:
-            start = len(self.layout)
-            self.layout.extend(((None, index), line, CORE)
-                               for index, line in enumerate(wrap(self.preview, width)))
-            self.preview_rows = len(self.layout) - start
-        return self.layout
-
-    def position(self, rows, visible):
-        last = max(0, len(rows) - max(1, visible))
-        if self.anchor is None:
-            return last
-        cursor, line = self.anchor
-        for index, (key, _, _) in enumerate(rows):
-            if key[0] == cursor and (key[1] >= line or index + 1 == len(rows)
-                                      or rows[index + 1][0][0] != cursor):
-                return min(index, last)
-        return 0
-
-    def put(self, y, text, style, width):
-        line = next(wrap(text, width))
-        if line:
-            self.screen.addstr(y, 0, line, self.styles[style])
-
-    def draw(self):
-        height, columns = self.screen.getmaxyx()
-        width = max(1, columns - 1)
-        buttons = height >= 6 and width >= 14
-        visible = max(0, height - (4 if buttons else 3))
-        self.actions.clear()
-        rows = self.rows(width)
-        start = self.position(rows, visible)
-        self.screen.erase()
-        try:
-            if height < 4 or columns < 8:
-                self.put(0, "A1d05", NOTICE, width)
-            else:
-                project = self.project if isinstance(self.project, str) and self.project else "General"
-                self.put(0, f"A1d05 · {project}", NOTICE, width)
-                for y, (_, line, style) in enumerate(rows[start:start + visible], 1):
-                    self.put(y, line, style, width)
-                if buttons:
-                    row = height - 3
-                    self.put(row, "[Send]  [Back]", NOTICE, width)
-                    self.actions[row] = ((range(0, 6), "\n"), (range(8, 14), "exit"))
-                status, style = self.status
-                controls = "/exit · PgUp/PgDn History · End Latest" if width >= 38 else "/exit · PgUp/PgDn"
-                self.put(height - 2, status or self.stage or controls, style, width)
-                tail = list(wrap(self.text, width - 5))[-1]
-                self.put(height - 1, "a1d> " + tail, NORMAL, width)
-            self.screen.refresh()
-        except curses.error:
-            pass
-        return rows, start, visible
-
-    def schedule(self, action, *args):
+    def schedule(self, action, *args, **kwargs):
         if self.ready and not self.stopped:
             self.ready = False
-            self.commands.put((action, args))
+            self.notice, self.error = "", False
+            self.commands.put((action, args, kwargs))
 
-    def control(self, key, rows, start, visible):
-        if key == "\x1b":
-            return False
-        if key == curses.KEY_MOUSE:
-            x, y, state = mouse_event()
-            if clicked(state):
-                for columns, action in self.actions.get(y, ()):
-                    if x in columns:
-                        if action == "exit":
-                            return False
-                        key = action
+    def draw(self):
+        screen, theme = self.screen, self.styles
+        height, columns = screen.getmaxyx()
+        screen.erase()
+        self.actions = []
+        self.sidebar = 0
+        if height < 6 or columns < 16:
+            paint(screen, theme, 0, "Enlarge the terminal window", "notice")
+            screen.refresh()
+            return [], 1
+        page = height - 4
+        left = self.sidebar = self.draw_side(screen, theme, height, columns)
+        history = self.card_page if self.card else self.history
+        rows = history.lines(columns - left - 1)
+        top = history.top(rows, page)
+        name = next((p["name"] for p in self.projects if p["slug"] == self.project),
+                    self.project or "General")
+        state = "Offline" if self.stopped or self.error else "Online"
+        if self.stage == "Connecting…":
+            state = self.stage
+        paint(screen, theme, 0, f"A1d05  ·  {name}  ·  {state}", "core", x=left)
+        for y, (_, _, line, style) in enumerate(rows[top:top + page], 1):
+            paint(screen, theme, y, line, style, x=left)
+
+        buttons = [("Send", "\n"), ("Back", "\x1b")]
+        controls = "/exit  PgUp/Dn  End Latest"
+        if self.views:
+            buttons.append(("Projects", "\t"))
+            controls = "/exit  PgUp/Dn  Tab Projects  F2 Hide  F3/4 Pan  F5 Card  F6 Fold  F7 Copy"
+        if self.focus:
+            buttons = [("Open", "\n"), ("Back", "\x1b"), ("↑", curses.KEY_UP), ("↓", curses.KEY_DOWN)]
+            controls = "↑/↓ Select  ·  Enter Open  ·  Esc Input"
+        if self.creating:
+            buttons = [("Create", "\n"), ("Back", "\x1b")]
+        if self.card:
+            buttons = [("←", curses.KEY_LEFT), ("→", curses.KEY_RIGHT), ("Back", "\x1b")]
+            controls = "←/→ Section  ·  PgUp/PgDn Scroll  ·  Esc Chat"
+        x = 0
+        for label, key in buttons:
+            button = "[" + label + "]"
+            if x + len(button) >= columns:
+                break
+            self.actions.append((range(x, x + len(button)), key))
+            paint(screen, theme, height - 3, button, "notice", x=x)
+            x += len(button) + 2
+        status = self.notice or self.stage
+        if self.keyboard.mask is not None:
+            status = "Tap again for keyboard"
+        elif not status and self.history.preview:
+            status = "Latest reply saved in General"
+        elif not status and not history.follow and not self.card:
+            status = "History · End Latest"
+        if not status and x + 5 < columns:
+            paint(screen, theme, height - 3, "Ready", "notice", x=x)
+        paint(screen, theme, height - 2, status or controls, "error" if self.error else "notice")
+        offset = self.position
+        used = 0
+        for char in reversed(self.input[:self.position]):
+            used += cells(char)
+            if used > columns - 7:
+                break
+            offset -= 1
+        self.offset = offset
+        paint(screen, theme, height - 1, "a1d › " + self.input[offset:], "user")
+        screen.move(height - 1, 6 + width(self.input[offset:self.position]))
+        screen.refresh()
+        return rows, page
+
+    def mouse_key(self):
+        x, y, state = mouse_event()
+        height, _ = self.screen.getmaxyx()
+        if clicked(state):
+            if y == height - 1:
+                self.focus = False
+                self.card = None
+                self.keyboard.release()
+                if x < 6:
+                    return None
+                self.position = self.offset
+                column = 6
+                for char in self.input[self.offset:]:
+                    column += cells(char)
+                    if column > x:
                         break
-            elif state & getattr(curses, "BUTTON4_PRESSED", 0):
-                key = curses.KEY_UP
-            elif state & getattr(curses, "BUTTON5_PRESSED", 0):
-                key = curses.KEY_DOWN
-        if key in ("\n", "\r", curses.KEY_ENTER):
-            message = self.text.strip()
-            if message == "/exit":
-                return False
-            if self.ready and message:
-                self.text = ""
-                if message == "/older":
-                    if rows and visible:
-                        self.anchor = rows[start][0]
-                    self.schedule(self.session.older)
-                elif message == "/sync":
-                    self.schedule(self.session.sync)
-                else:
-                    self.anchor = None
-                    self.stage = "Waiting for Core…"
-                    self.status = ("", NOTICE)
-                    self.schedule(self.session.send, message)
-        elif key in ("\b", "\x7f", curses.KEY_BACKSPACE):
-            self.text = self.text[:-1]
-        elif key in (curses.KEY_UP, curses.KEY_PPAGE, curses.KEY_DOWN, curses.KEY_NPAGE,
-                     curses.KEY_HOME, curses.KEY_END):
-            last = max(0, len(rows) - max(1, visible))
-            shift = {curses.KEY_UP: -1, curses.KEY_PPAGE: -max(1, visible - 1),
-                     curses.KEY_DOWN: 1, curses.KEY_NPAGE: max(1, visible - 1)}
-            target = {curses.KEY_HOME: 0, curses.KEY_END: last}.get(key, start + shift.get(key, 0))
-            target = min(last, max(0, target))
-            self.anchor = rows[target][0] if rows and target < last else None
-            if rows and start == 0 and key in (curses.KEY_UP, curses.KEY_PPAGE):
-                self.anchor = rows[0][0]
-                self.schedule(self.session.older)
-        elif key == "\x04" and not self.text:
+                    self.position += 1
+            elif y == height - 3:
+                return next((key for span, key in self.actions if x in span), None)
+            elif x < self.sidebar and y in self.hit and not self.creating:
+                self.selected = self.hit[y]
+                self.open_selection()
+            elif y == 0 and self.views and not self.creating:
+                return "\t"
+        elif state & getattr(curses, "BUTTON4_PRESSED", 0):
+            return curses.KEY_UP
+        elif state & getattr(curses, "BUTTON5_PRESSED", 0):
+            return curses.KEY_DOWN
+        return None
+
+    def older(self):
+        if self.more and self.history.items:
+            self.schedule(self.session.page, "older", before=min(self.history.items))
+        else:
+            self.notice = "Start of history."
+
+    def control(self, key, rows, page):
+        if key == curses.KEY_RESIZE:
+            self.keyboard.resize(self.screen.getmaxyx())
+            return True
+        self.keyboard.restore()
+        if key == curses.KEY_MOUSE:
+            key = self.mouse_key()
+            if key is None:
+                return True
+        if self.sidebar_key(key, rows, page):
+            return True
+        if key in ("\x1b", "\x04", "\x03"):
             return False
-        elif isinstance(key, str) and key.isprintable():
-            self.text += key
+        amount = {
+            curses.KEY_PPAGE: -max(1, page - 1), curses.KEY_NPAGE: max(1, page - 1),
+            curses.KEY_UP: -1, curses.KEY_DOWN: 1,
+        }.get(key)
+        if amount is not None:
+            at_top = self.history.scroll(rows, page, amount)
+            if amount > 0 and self.history.follow and self.history.detached and self.ready:
+                self.history.follow = False
+                self.schedule(self.session.page, "newer", after=max(self.history.items))
+            if amount < 0 and at_top and self.more and self.ready:
+                self.older()
+        elif key == curses.KEY_END:
+            self.history.follow = True
+            self.position = len(self.input)
+            if self.history.detached:
+                self.schedule(self.session.page, "latest")
+        elif key == curses.KEY_LEFT:
+            self.position = max(0, self.position - 1)
+        elif key == curses.KEY_RIGHT:
+            self.position = min(len(self.input), self.position + 1)
+        elif key == curses.KEY_HOME:
+            self.position = 0
+        elif key in ("\b", "\x7f", curses.KEY_BACKSPACE) and self.position:
+            self.input = self.input[: self.position - 1] + self.input[self.position :]
+            self.position -= 1
+        elif key == curses.KEY_DC:
+            self.input = self.input[: self.position] + self.input[self.position + 1 :]
+        elif key == "\x15":
+            self.input, self.position = "", 0
+        elif key in ENTER:
+            text = self.input.strip()
+            if text == "/exit":
+                return False
+            if text and self.ready:
+                self.input, self.position = "", 0
+                if self.creating:
+                    self.creating = False
+                    self.project_edit(action="create", name=text)
+                elif text == "/sync":
+                    self.schedule(self.session.sync)
+                elif text == "/older":
+                    if rows:
+                        self.history.anchor = rows[self.history.top(rows, page)][:2]
+                        self.history.follow = False
+                    self.older()
+                elif not self.local_command(text):
+                    self.history.preview = []
+                    self.history.pending, self.history.draft = text, ""
+                    self.history.follow = True
+                    self.stage = "Sending…"
+                    self.schedule(self.session.send, text, latest=self.history.detached)
+        elif isinstance(key, str) and key.isprintable() and len(self.input) < 32000:
+            self.input = self.input[:self.position] + key + self.input[self.position:]
+            self.position += 1
         return True
 
     def run(self):
@@ -317,17 +371,21 @@ class View:
                 while not self.events.empty():
                     self.apply(*self.events.get_nowait())
                     dirty = True
-                if dirty:
-                    rows, start, visible = self.draw()
+                if self.keyboard.expired() or dirty:
+                    try:
+                        rows, page = self.draw()
+                    except curses.error:
+                        rows, page = [], 1
                     dirty = False
                 try:
                     key = self.screen.get_wch()
                 except curses.error:
                     continue
-                if not self.control(key, rows, start, visible):
+                if not self.control(key, rows, page):
                     return 0
                 dirty = True
         finally:
+            self.keyboard.restore()
             stopped.set()
             self.commands.put(None)
 

@@ -21,6 +21,7 @@ class History:
         self.output = output
         self.legacy = state["legacy_history"]
         self.revision = -1
+        self.resets = 0
         self.cursor = 0
         self.first = None
         self.more_before = True
@@ -52,10 +53,13 @@ class History:
                     or page["has_more"] and not records):
                 raise CoreError("Курсор истории Core не продвигается.")
             if page["reset_history"]:
+                self.resets += 1
                 self.first = None
                 self.more_before = True
                 self.output("reset", None)
             project = page.get("active_project")
+            if project is not None and not isinstance(project, str):
+                raise CoreError("Invalid active project.")
             if project != self.project:
                 self.project = project
                 self.output("project", project)

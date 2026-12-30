@@ -4,6 +4,7 @@ import shutil
 import subprocess
 import sys
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory, mkdtemp
 from venv import EnvBuilder
@@ -13,31 +14,59 @@ from . import __version__
 
 def git(*args):
     return subprocess.run(["git", *args], check=True, capture_output=True, text=True,
-                          timeout=90).stdout
+                          timeout=90, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"}).stdout
 
 
 MIRROR = "https://github.com/M4ryJ4ne/A1d_Tuient.git"
+
+
+def installed_revision():
+    marker = Path(sys.prefix) / "a1d-revision"
+    if marker.is_file():
+        revision = marker.read_text(encoding="ascii", errors="replace").strip()
+        if re.fullmatch(r"[a-f0-9]{40}", revision):
+            return revision
+    return None
+
+
+def active_launcher(base):
+    launcher = base / "bin/a1d"
+    return launcher.is_symlink() and launcher.resolve().parent.parent == Path(sys.prefix).resolve()
+
+
+@dataclass(frozen=True)
+class Release:
+    version: str
+    revision: str
+    checkout: Path
+    installed: str | None
+
+    @property
+    def status(self):
+        current = tuple(map(int, __version__.split(".")))
+        remote = tuple(map(int, self.version.split(".")))
+        if remote < current:
+            return "ahead"
+        if remote == current:
+            if not self.installed:
+                return "unknown"
+            if self.installed == self.revision:
+                return "current"
+        return "update"
 
 
 @contextmanager
 def available():
     with TemporaryDirectory() as temporary:
         checkout = Path(temporary) / "source"
-        git("clone", "--depth", "1", "--", MIRROR, str(checkout))
+        git("clone", "--depth", "1", "--branch", "main", "--single-branch",
+            "--", MIRROR, str(checkout))
         revision = git("-C", str(checkout), "rev-parse", "HEAD").strip()
         version_file = git("-C", str(checkout), "show", "HEAD:a1d_tuient/__init__.py")
         match = re.fullmatch(r'__version__ = "(\d+\.\d+\.\d+)"\s*', version_file)
         if not match:
             raise ValueError("Invalid mirror version")
-        version = match[1]
-        current = tuple(map(int, __version__.split(".")))
-        remote = tuple(map(int, version.split(".")))
-        marker = Path(sys.prefix) / "a1d-revision"
-        installed = marker.read_text(encoding="utf-8").strip() if marker.is_file() else None
-        if remote < current or remote == current and installed in {None, revision}:
-            yield None
-        else:
-            yield version, revision, checkout
+        yield Release(match[1], revision, checkout, installed_revision())
 
 
 @contextmanager
@@ -57,9 +86,9 @@ def activate(base, checkout, expected, revision=None):
     try:
         EnvBuilder(with_pip=True).create(environment)
         subprocess.run([str(environment / "bin/python"), "-m", "pip", "install", "--no-deps",
-                        str(checkout)], check=True, capture_output=True, timeout=300)
+                        str(checkout)], cwd=environment, check=True, capture_output=True, timeout=300)
         command = environment / "bin/a1d"
-        result = subprocess.check_output([command, "--version"], text=True, timeout=15)
+        result = subprocess.check_output([command, "--version"], text=True, cwd=environment, timeout=15)
         if result.strip() != f"a1d {expected}":
             raise ValueError("Unexpected installed version")
         if revision:
@@ -74,14 +103,14 @@ def activate(base, checkout, expected, revision=None):
 
 
 def install_release(base, release):
-    version, revision, checkout = release
+    if release.status not in {"update", "unknown"}:
+        raise ValueError("No update available")
     with installation_lock(base):
-        launcher = base / "bin/a1d"
-        if not launcher.is_symlink() or launcher.resolve().parent.parent != Path(sys.prefix).resolve():
+        if not active_launcher(base):
             raise ValueError("The active installation changed")
-        if git("-C", str(checkout), "rev-parse", "HEAD").strip() != revision:
+        if git("-C", str(release.checkout), "rev-parse", "HEAD").strip() != release.revision:
             raise ValueError("The update checkout changed")
-        activate(base, checkout, version, revision)
+        activate(base, release.checkout, release.version, release.revision)
 
 
 def install_checkout(base, checkout):
@@ -96,7 +125,7 @@ def install_checkout(base, checkout):
                 return
         revision = None
         try:
-            if not git("-C", str(checkout), "status", "--porcelain"):
+            if not git("-C", str(checkout), "status", "--porcelain", "--", "a1d_tuient", "pyproject.toml"):
                 revision = git("-C", str(checkout), "rev-parse", "HEAD").strip()
         except (OSError, subprocess.SubprocessError):
             pass

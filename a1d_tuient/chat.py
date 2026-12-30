@@ -1,11 +1,7 @@
 from uuid import uuid4
 
 from .core import APIError, CoreError
-from .history import History
-
-
-def clean(text):
-    return "".join(char for char in text if char in "\n\t" or char.isprintable())
+from .history import History, items
 
 
 def new_request(message):
@@ -17,12 +13,17 @@ class Chat:
         self.client = client
         self.output = output
         self.outbox = outbox
+        self.views = False
+        self.snapshot = None
 
     def start(self):
         state = self.client.initial_state or self.client.state()
         self.output("project", state.get("active_project"))
         self.history = History(self.client, self.output, state)
-        self.history.start()
+        if self.views:
+            self.history.cursor = state["cursor"]
+        else:
+            self.history.start()
         return self.sync()
 
     def sync(self):
@@ -30,14 +31,52 @@ class Chat:
         resolved = self.reconcile()
         if previous == (self.history.cursor, self.history.revision):
             self.history.sync()
+        self.refresh()
         return resolved
+
+    def page(self, event, **params):
+        if self.views and self.history.project:
+            params["view"] = self.history.project
+        records = items(self.client.call("history", limit=100, **params))
+        if records and (("before" in params and records[-1]["cursor"] >= params["before"])
+                        or ("after" in params and records[0]["cursor"] <= params["after"])):
+            raise CoreError("Overlapping history pages.")
+        if event:
+            self.output(event, records)
+        return records
+
+    def refresh(self):
+        key = self.history.revision, self.history.cursor, self.history.project, self.history.resets
+        if not self.views or key == self.snapshot:
+            return
+        info = self.client.call("projects")
+        if (not isinstance(info.get("projects"), list)
+                or not all(isinstance(row, dict) and isinstance(row.get("slug"), str)
+                           and isinstance(row.get("name"), str) for row in info["projects"])
+                or not isinstance(info.get("modules", []), list)):
+            raise CoreError("Invalid project catalog.")
+        self.output("snapshot", (self.history.project, info, self.page(None)))
+        self.snapshot = key
+
+    def edit_project(self, body):
+        self.client.call("projects", body)
+        self.snapshot = None
+        return self.sync()
+
+    def card(self, slug):
+        card = self.client.call("projects", project=slug).get("card")
+        if not card or not isinstance(card, dict) or not all(isinstance(v, list) for v in card.values()):
+            raise CoreError("Invalid project card.")
+        self.output("card", (slug, card))
 
     def older(self):
         self.history.older()
 
-    def send(self, message):
+    def send(self, message, *, latest=False):
         if not self.reconcile():
             return False
+        if latest:
+            self.page("latest")
         data = new_request(message)
         if not self.outbox.put(data):
             self.output("notice", "Another session has a pending message.")
@@ -120,5 +159,6 @@ class Chat:
         self.history.sync()
         if self.history.cursor < result["cursor"]:
             raise CoreError("Итог пока отсутствует в журнале Core. Повторите /sync.")
+        self.refresh()
         self.outbox.remove(data)
         self.output("complete", None)

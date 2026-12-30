@@ -4,7 +4,7 @@ from pathlib import Path
 from subprocess import SubprocessError
 
 from . import __version__
-from .update import available, install_release
+from .update import active_launcher, available, install_release
 from .core import APIError, Client, CoreError
 from .profile import VALIDATORS, Profile, ProfileError, load_profile, save_json, save_profile
 
@@ -158,28 +158,43 @@ class Settings:
             except (ProfileError, OSError) as error:
                 choose(self.error(error), [back])
 
-
     def update(self, menu):
         choose = menu.choose
         tr = self.tr
         back = tr("Назад", "Back")
         base = Path.home() / ".local/share/a1d-tuient"
+        failure = tr("Не удалось проверить GitHub/main. Проверьте Git и сеть.",
+                     "Could not check GitHub/main. Check Git and network access.")
         try:
             menu.progress(tr("Проверка обновлений…", "Checking for updates…"))
             with available() as release:
-                if release is None:
-                    choose(tr("Обновлений нет.", "No updates."), [back])
+                installed = release.installed or "?"
+                local = tr("Установлено", "Installed") + f" {__version__} ({installed[:8]})"
+                details = f"{local}\nGitHub/main {release.version} ({release.revision[:8]})"
+                if release.status == "ahead":
+                    choose(tr("Локальная версия новее.", "Local version is newer.") + "\n" + details, [back])
                     return
-                version, revision, _ = release
-                title = tr("Версия", "Version") + f" {__version__} → {version} ({revision[:8]})"
-                if choose(title, [back, tr("Обновить", "Update")]) != 1:
+                if release.status == "current":
+                    choose(tr("Обновлений нет.", "No updates.") + "\n" + details, [back])
                     return
+                if not active_launcher(base):
+                    choose(tr("Запустите a1d из установки sh install.sh.",
+                              "Run the a1d installed by sh install.sh.") + "\n" + details, [back])
+                    return
+                if release.status == "unknown":
+                    details += tr("\nКоммит неизвестен. Переустановить?",
+                                  "\nUnknown local commit. Reinstall?")
+                if choose(details, [back, tr("Обновить", "Update")]) != 1:
+                    return
+                failure = tr("Не удалось установить обновление. Проверьте venv, pip и свободное место.",
+                             "Installation failed. Check venv, pip and available storage.")
                 menu.progress(tr("Установка обновления…", "Installing update…"))
                 install_release(base, release)
             choose(tr("Обновлено. Перезапустите a1d.", "Updated. Restart a1d."), [back])
+        except BlockingIOError:
+            choose(tr("Установка уже идёт.", "Another installation is running."), [back])
         except (OSError, SubprocessError, ValueError):
-            choose(tr("Обновление не выполнено. Проверьте установку и доступ к GitHub.",
-                      "Update failed. Check the installation and access to GitHub."), [back])
+            choose(failure, [back])
 
 
 def diagnose(path):

@@ -4,11 +4,12 @@ import sqlite3
 import sys
 
 from . import __version__
-from .chat import Chat, clean
+from .chat import Chat
 from .config import Settings, diagnose, panel
 from .core import APIError, Client, CoreError
 from .outbox import Outbox
 from .profile import ProfileError, load_profile, profile_path
+from .text import clean
 
 
 def output(event, value):
