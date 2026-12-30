@@ -23,25 +23,27 @@ class Chat:
         self.output("project", state.get("active_project"))
         self.history = History(self.client, self.output, state)
         self.history.start()
-        self.sync()
+        return self.sync()
 
     def sync(self):
-        self.reconcile()
-        self.history.sync()
+        previous = self.history.cursor, self.history.revision
+        resolved = self.reconcile()
+        if previous == (self.history.cursor, self.history.revision):
+            self.history.sync()
+        return resolved
 
     def older(self):
         self.history.older()
 
     def send(self, message):
         if not self.reconcile():
-            self.output("notice", "Предыдущая отправка ещё выполняется. Используйте /sync.")
-            return
+            return False
         data = new_request(message)
         if not self.outbox.put(data):
-            self.output("notice", "В другом сеансе уже есть незавершённая отправка.")
+            self.output("notice", "Another session has a pending message.")
             return
         try:
-            self.submit(data)
+            return self.submit(data)
         except APIError as error:
             if error.status == 422:
                 self.outbox.remove(data)
@@ -59,11 +61,9 @@ class Chat:
             elif error.status in {401, 403, 422}:
                 raise
             else:
-                self.recover_stream(data, error)
-                return
+                return self.recover_stream(data, error)
         except CoreError as error:
-            self.recover_stream(data, error)
-            return
+            return self.recover_stream(data, error)
         finally:
             self.output("stream_end", None)
         self.finish(data, result)
@@ -72,8 +72,7 @@ class Chat:
         result = self.status(data)
         if result is None:
             raise error
-        if not self.apply_status(data, result):
-            self.output("notice", "Core ещё выполняет запрос. Используйте /sync.")
+        return self.apply_status(data, result)
 
     def receive(self, event, data):
         field = "text" if event == "delta" else "stage"
@@ -95,8 +94,7 @@ class Chat:
             return True
         result = self.status(data)
         if result is None:
-            self.submit(data)
-            return True
+            return self.submit(data) is not False
         return self.apply_status(data, result)
 
     def apply_status(self, data, result):
@@ -105,10 +103,11 @@ class Chat:
             return False
         if status == "failed":
             self.outbox.remove(data)
-            self.output("notice", "Предыдущий запрос завершился ошибкой. Можно отправить новое сообщение.")
+            self.output("complete", None)
+            self.output("notice", "Previous request failed. You can send a new message.")
             task = result.get("task")
             if isinstance(task, dict) and isinstance(task.get("id"), str):
-                self.output("notice", "Продолжение задачи: /resume " + task["id"])
+                self.output("notice", "Resume task: /resume " + task["id"])
         elif status == "complete":
             self.finish(data, result)
         else:
@@ -122,3 +121,4 @@ class Chat:
         if self.history.cursor < result["cursor"]:
             raise CoreError("Итог пока отсутствует в журнале Core. Повторите /sync.")
         self.outbox.remove(data)
+        self.output("complete", None)

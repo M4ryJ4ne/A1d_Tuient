@@ -4,12 +4,12 @@
 
 ## Установка
 
-Нужны Git, Python 3.10+ и pip с поддержкой venv. Замените `URL_РЕПОЗИТОРИЯ` на адрес репозитория.
+Нужны Git, Python 3.10+ и pip с поддержкой venv.
 
 **Linux, Termux, macOS**
 
 ```sh
-git clone "URL_РЕПОЗИТОРИЯ" A1d_Tuient && cd A1d_Tuient && sh install.sh
+git clone https://github.com/M4ryJ4ne/A1d_Tuient.git A1d_Tuient && cd A1d_Tuient && sh install.sh
 ```
 
 Установщик настраивает PATH для Bash, sh и Zsh, включая Oh My Zsh. Откройте новую сессию после установки. Если Zsh запущен поверх другой оболочки, используйте `sh install.sh zsh`.
@@ -17,9 +17,9 @@ git clone "URL_РЕПОЗИТОРИЯ" A1d_Tuient && cd A1d_Tuient && sh install
 **Windows CMD**
 
 ```bat
-git clone "URL_РЕПОЗИТОРИЯ" A1d_Tuient && cd A1d_Tuient && py -3 -m venv .venv && .venv\Scripts\python.exe -m pip install --no-deps . && .venv\Scripts\activate.bat
+git clone https://github.com/M4ryJ4ne/A1d_Tuient.git A1d_Tuient && cd A1d_Tuient && py -3 -m venv .venv && .venv\Scripts\python.exe -m pip install --no-deps . && .venv\Scripts\activate.bat
 ```
 
-После установки запустите `a1d config` и вставьте адрес сервера, токен устройства и отпечаток, которые выдаст сам сервер Core, затем `a1d`. `a1d --plain` включает принудительный текстовый режим без темы. На Windows штатный Python использует текстовый режим.
+При первом запуске `a1d` откроет настройки. Выберите язык, введите адрес сервера, токен устройства и отпечаток CA из панели Core. Нажмите «Проверить соединение», затем «Чат с A1d05». `a1d --plain` включает принудительный текстовый режим без темы. Для панели на Windows требуется поддержка curses.
 
-В панели используйте стрелки ↑/↓ и Enter. После ввода параметров выберите проверку соединения, чтобы активировать новую конфигурацию. Обновление проверяет основную ветку [зеркала GitHub](https://github.com/M4ryJ4ne/A1d_Tuient) по версии и коммиту. В полноэкранном режиме доступны клики и тапы, если их передаёт терминал.
+В панели используйте стрелки ↑/↓ и Enter. Обновление проверяет основную ветку [зеркала GitHub](https://github.com/M4ryJ4ne/A1d_Tuient) по версии и коммиту. В полноэкранном режиме доступны клики и тапы, если их передаёт терминал.

@@ -57,7 +57,7 @@ def activate(base, checkout, expected, revision=None):
     try:
         EnvBuilder(with_pip=True).create(environment)
         subprocess.run([str(environment / "bin/python"), "-m", "pip", "install", "--no-deps",
-                        str(checkout)], check=True, timeout=300)
+                        str(checkout)], check=True, capture_output=True, timeout=300)
         command = environment / "bin/a1d"
         result = subprocess.check_output([command, "--version"], text=True, timeout=15)
         if result.strip() != f"a1d {expected}":

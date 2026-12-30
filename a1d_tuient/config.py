@@ -7,7 +7,6 @@ from . import __version__
 from .update import available, install_release
 from .core import APIError, Client, CoreError
 from .profile import VALIDATORS, Profile, ProfileError, load_profile, save_json, save_profile
-from .theme import CORE, paint
 
 
 def read_settings(path):
@@ -48,26 +47,29 @@ class Settings:
             return "Could not read or save the local settings."
         return "Core returned an invalid or unsupported response."
 
-    def check(self):
-        current = load_profile(self.path) if not self.draft_path.is_file() else None
-        draft = read_settings(self.draft_path)
-        if self.draft_path.is_file():
+    def check(self, progress=print):
+        editing = self.draft_path.is_file()
+        if editing:
+            draft = read_settings(self.draft_path)
             profile = Profile(**{key: draft.get(key, "") for key in ("server", "token", "ca_sha256")})
-        elif current:
-            profile = current
         else:
-            raise ProfileError(self.tr("Сначала настройте подключение.", "Configure the connection first."))
-        label = (self.tr("Черновик", "Draft") if self.draft_path.is_file()
+            profile = load_profile(self.path)
+            if profile is None:
+                raise ProfileError(self.tr("Сначала настройте подключение.", "Configure the connection first."))
+        label = (self.tr("Черновик", "Draft") if editing
                  else self.tr("Рабочий профиль", "Active profile"))
-        print(f"{label}: {profile.server}", flush=True)
+        progress(f"{label}: {profile.server}")
         client = Client(profile)
         if client.initial_state is None:
             client.state()
-        save_profile(self.path, client.profile)
-        self.draft_path.unlink(missing_ok=True)
+        if editing or profile != client.profile:
+            save_profile(self.path, client.profile)
+        if editing and read_settings(self.draft_path) == draft:
+            self.draft_path.unlink(missing_ok=True)
         return profile.server + " · " + self.tr("TLS и доступ к API Core подтверждены.", "TLS and Core API access verified.")
 
-    def edit_address(self, choose, draft):
+    def edit_address(self, menu, draft):
+        choose = menu.choose
         tr = self.tr
         back = tr("Назад", "Back")
         title = tr("Адрес Core", "Core address")
@@ -83,42 +85,43 @@ class Settings:
             if address not in valid:
                 valid.append(address)
         while True:
-            action = choose(title, [tr("Черновики", "Saved addresses"),
-                                    tr("Новый адрес", "New address"), back])
-            if action == 2:
-                return
+            action = choose(title, [back, tr("Черновики", "Saved addresses"),
+                                    tr("Новый адрес", "New address")])
             if action == 0:
-                index = choose(tr("Черновики", "Saved addresses"), [*valid, back])
-                if index == len(valid):
+                return
+            if action == 1:
+                index = choose(tr("Черновики", "Saved addresses"), [back, *valid])
+                if index == 0:
                     continue
-                address = valid[index]
-                action = choose(address, [tr("Выбрать", "Select"), tr("Удалить", "Delete"), back])
-                if action == 1:
-                    del valid[index]
+                address = valid[index - 1]
+                action = choose(address, [back, tr("Выбрать", "Select"), tr("Удалить", "Delete")])
+                if action == 2:
+                    del valid[index - 1]
                     save_json(self.addresses_path, {"addresses": valid})
                     continue
-                if action != 0:
+                if action != 1:
                     continue
             else:
                 try:
-                    value = input(paint(title + ": ", CORE)).strip()
+                    value = menu.field(title)
                 except (EOFError, KeyboardInterrupt):
                     continue
                 if not value:
                     continue
                 address = VALIDATORS["server"](value)
                 save = choose(tr("Сохранить в черновики?", "Save to saved addresses?"),
-                              [tr("Да", "Yes"), tr("Нет", "No"), back], 1)
-                if save == 2:
+                              [back, tr("Да", "Yes"), tr("Нет", "No")])
+                if save == 0:
                     continue
-                if save == 0 and address not in valid:
+                if save == 1 and address not in valid:
                     save_json(self.addresses_path, {"addresses": [*valid, address]})
             candidate = {**draft, "server": address}
             save_json(self.draft_path, candidate)
             draft.update(candidate)
             return
 
-    def edit(self, choose):
+    def edit(self, menu):
+        choose = menu.choose
         fields = ("server", "token", "ca_sha256")
         labels = [self.tr("HTTPS-адрес с портом", "HTTPS address and port"),
                   self.tr("Токен устройства", "Device token"),
@@ -133,20 +136,20 @@ class Settings:
             draft = {field: getattr(current, field) for field in fields}
         position = 0
         while True:
-            options = [labels[0] + (": " + draft["server"] if draft.get("server") else ""),
+            options = [back, labels[0] + (": " + draft["server"] if draft.get("server") else ""),
                        labels[1],
-                       labels[2], back]
+                       labels[2]]
             position = choose(self.tr("Редактировать конфигурацию", "Edit configuration"), options, position)
-            if position == 3:
+            if position == 0:
                 return
             try:
-                if position == 0:
-                    self.edit_address(choose, draft)
+                if position == 1:
+                    self.edit_address(menu, draft)
                     continue
-                value = input(paint(labels[position] + ": ", CORE)).strip()
+                value = menu.field(labels[position - 1])
                 if not value:
                     continue
-                field = fields[position]
+                field = fields[position - 1]
                 candidate = {**draft, field: VALIDATORS[field](value)}
                 save_json(self.draft_path, candidate)
                 draft.update(candidate)
@@ -156,19 +159,22 @@ class Settings:
                 choose(self.error(error), [back])
 
 
-    def update(self, choose):
+    def update(self, menu):
+        choose = menu.choose
         tr = self.tr
         back = tr("Назад", "Back")
         base = Path.home() / ".local/share/a1d-tuient"
         try:
+            menu.progress(tr("Проверка обновлений…", "Checking for updates…"))
             with available() as release:
                 if release is None:
                     choose(tr("Обновлений нет.", "No updates."), [back])
                     return
                 version, revision, _ = release
                 title = tr("Версия", "Version") + f" {__version__} → {version} ({revision[:8]})"
-                if choose(title, [tr("Обновить", "Update"), back], 1) != 0:
+                if choose(title, [back, tr("Обновить", "Update")]) != 1:
                     return
+                menu.progress(tr("Установка обновления…", "Installing update…"))
                 install_release(base, release)
             choose(tr("Обновлено. Перезапустите a1d.", "Updated. Restart a1d."), [back])
         except (OSError, SubprocessError, ValueError):
@@ -186,22 +192,16 @@ def diagnose(path):
         return 1
 
 
-def panel(path, open_chat):
-    if not sys.stdin.isatty() or not sys.stdout.isatty():
-        print("Interactive terminal required. Use a1d config --check for diagnostics.", file=sys.stderr)
-        return 1
-    try:
-        from .menu import choose
-    except ImportError:
-        print("This terminal has no curses support.", file=sys.stderr)
-        return 1
+def panel(path, menu, open_chat):
+    choose = menu.choose
     settings = Settings(path)
     try:
-        language = choose("Язык / Language", ["Русский", "English", "Назад / Back"],
-                          int(settings.language == "en"))
-        if language == 2:
+        language = choose("Язык / Language", ["Русский", "English"],
+                          int(settings.language == "en"), escape=None)
+        if language is None:
             return 0
         settings.language = ("ru", "en")[language]
+        menu.english = language == 1
         save_json(settings.preferences, {"language": settings.language})
         tr = settings.tr
         position = 0
@@ -210,17 +210,17 @@ def panel(path, open_chat):
             position = choose("A1d05", [tr("Редактировать конфигурацию", "Edit configuration"),
                                        tr("Проверить соединение", "Check connection"),
                                        tr("Обновить клиент", "Update client"), "",
-                                       tr("Чат с A1d05", "Chat with A1d05"), tr("Выйти", "Exit")], position)
+                                       tr("Чат с A1d05", "Chat with A1d05"), tr("Выйти", "Exit")], position, escape=5)
             if position == 0:
-                settings.edit(choose)
+                settings.edit(menu)
             elif position == 1:
                 try:
-                    result = settings.check()
+                    result = settings.check(menu.progress)
                 except (ProfileError, CoreError, OSError) as error:
                     result = settings.error(error)
                 choose(result, [back])
             elif position == 2:
-                settings.update(choose)
+                settings.update(menu)
             elif position == 4:
                 open_chat()
             else:
@@ -228,5 +228,5 @@ def panel(path, open_chat):
     except (EOFError, KeyboardInterrupt):
         return 0
     except OSError as error:
-        print(settings.error(error), file=sys.stderr)
+        choose(settings.error(error), [settings.tr("Назад", "Back")])
         return 1

@@ -5,7 +5,7 @@ import sys
 
 from . import __version__
 from .chat import Chat, clean
-from .config import diagnose, panel
+from .config import Settings, diagnose, panel
 from .core import APIError, Client, CoreError
 from .outbox import Outbox
 from .profile import ProfileError, load_profile, profile_path
@@ -13,7 +13,7 @@ from .profile import ProfileError, load_profile, profile_path
 
 def output(event, value):
     if event == "project":
-        print("A1d05 ·", clean(value) if isinstance(value, str) and value else "общий")
+        print("A1d05 ·", clean(value) if isinstance(value, str) and value else "General")
     elif event == "record":
         print(("Core: " if value["role"] != "user" else "") + clean(value["content"]))
     elif event == "older":
@@ -26,7 +26,7 @@ def output(event, value):
     elif event == "stream_end" and sys.stdout.isatty() and sys.stderr.isatty():
         print(file=sys.stderr)
     elif event == "reset":
-        print("История обновлена сервером.")
+        print("History reset by Core.")
 
 
 def chat(session):
@@ -47,7 +47,8 @@ def chat(session):
                 elif message == "/older":
                     session.older()
                 else:
-                    session.send(message)
+                    if session.send(message) is False:
+                        print("Waiting for Core… /sync", file=sys.stderr)
             except APIError as error:
                 if error.status in {401, 403}:
                     raise
@@ -65,51 +66,70 @@ def main():
     settings.add_argument("--check", action="store_true", help="Проверить подключение к Core")
     args = parser.parse_args()
     path = profile_path()
-    if args.command == "config":
-        return diagnose(path) if args.check else panel(path, lambda: run_chat(path, args.plain))
-    if sys.stdin.isatty() and not path.exists():
+    if args.command == "config" and args.check:
+        return diagnose(path)
+    interactive = sys.stdin.isatty() and sys.stdout.isatty()
+    if interactive and (args.command == "config" or not args.plain) and os.getenv("TERM") not in {None, "", "dumb"}:
         try:
-            if input("Настроить Core сейчас? [y/N] ").strip().lower() in {"y", "yes", "д", "да"}:
-                result = panel(path, lambda: run_chat(path, args.plain))
-                if result:
-                    return result
-        except (EOFError, KeyboardInterrupt):
-            print()
-            return 0
-    return run_chat(path, args.plain)
-
-
-def run_chat(path, plain):
-    try:
-        profile = load_profile(path)
-        if profile is None:
-            print("Настройте подключение командой a1d config.", file=sys.stderr)
-            return 1
-        session = Chat(Client(profile), output, Outbox(path.with_name("outbox.sqlite3"), profile))
-        if (not plain and sys.stdin.isatty() and sys.stdout.isatty()
-                and os.environ.get("TERM") not in {None, "", "dumb"}):
+            import curses
+        except ImportError:
+            pass
+        else:
             try:
-                import curses
-                from .view import fullscreen
-            except ImportError:
+                curses.setupterm()
+            except curses.error:
                 pass
             else:
                 try:
-                    curses.setupterm()
-                except curses.error:
-                    pass
-                else:
-                    return fullscreen(session)
-        return chat(session)
+                    return curses.wrapper(interactive_client, path, args.command == "config")
+                except KeyboardInterrupt:
+                    return 130
+    if args.command == "config":
+        print("Interactive terminal with curses required. Use a1d config --check.", file=sys.stderr)
+        return 1
+    try:
+        return chat(connect(path))
     except (ProfileError, CoreError) as error:
         print(error, file=sys.stderr)
         return 1
     except (OSError, sqlite3.Error):
-        print("Не удалось открыть или записать локальную очередь отправок.", file=sys.stderr)
+        print("Cannot open the local message queue.", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
-        print()
         return 130
+
+
+def connect(path):
+    profile = load_profile(path)
+    if profile is None:
+        raise ProfileError("Настройте подключение командой a1d config.")
+    return Chat(Client(profile), output, Outbox(path.with_name("outbox.sqlite3"), profile))
+
+
+def interactive_client(screen, path, configure):
+    from .menu import Menu
+    from .view import fullscreen, terminal_style
+
+    with terminal_style(screen, -1) as styles:
+        menu = Menu(screen, styles)
+
+        def open_chat():
+            settings = Settings(path)
+            back = settings.tr("Назад", "Back")
+            if not path.exists():
+                menu.choose(settings.tr("Сначала проверьте соединение.", "Check the connection first."), [back])
+                return 1
+            menu.progress("Connecting…")
+            try:
+                session = connect(path)
+            except (ProfileError, CoreError, OSError, sqlite3.Error) as error:
+                menu.choose(settings.error(error), [back])
+                return 1
+            return fullscreen(screen, session, styles)
+
+        if configure or not path.exists():
+            return panel(path, menu, open_chat)
+        return open_chat()
 
 
 if __name__ == "__main__":

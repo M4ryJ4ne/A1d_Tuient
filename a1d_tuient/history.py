@@ -68,7 +68,7 @@ class History:
 
     def older(self):
         if "history.before" not in self.client.features:
-            self.output("notice", "Core не поддерживает загрузку старых страниц.")
+            self.output("notice", "Older pages are unavailable on this server.")
         elif self.first is not None and self.more_before:
             records = items(self.client.call("history", before=self.first, limit=20))
             if records and records[-1]["cursor"] >= self.first:
@@ -78,6 +78,6 @@ class History:
                 self.first = records[0]["cursor"]
                 self.output("older", records)
             else:
-                self.output("notice", "Начало истории.")
+                self.output("notice", "Start of history.")
         else:
-            self.output("notice", "Начало истории.")
+            self.output("notice", "Start of history.")

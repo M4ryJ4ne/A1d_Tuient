@@ -1,6 +1,5 @@
 import curses
 from contextlib import contextmanager
-import locale
 import queue
 import sqlite3
 import threading
@@ -93,17 +92,22 @@ def run_commands(session, commands, events, stopped):
     action = session.start
     args = ()
     background = False
+    waiting = False
     while not stopped.is_set():
         try:
-            action(*args)
+            pending = action(*args) is False
         except (CoreError, OSError, sqlite3.Error) as error:
-            message = str(error) if isinstance(error, CoreError) else "Ошибка локальной очереди."
+            pending = False
+            message = str(error) if isinstance(error, CoreError) else "Local message queue error."
             events.put(("error", message))
             if action == session.start or isinstance(error, APIError) and error.status in {401, 403}:
                 events.put(("stopped", None))
                 return
-        if not background:
+        if pending:
+            events.put(("pending", None))
+        elif not background or waiting:
             events.put(("ready", None))
+        waiting = pending
         try:
             command = commands.get(timeout=5)
             if command is None:
@@ -123,13 +127,15 @@ class View:
         self.commands = queue.Queue()
         self.records = []
         self.layout_width = None
-        self.layout = {}
+        self.layout = []
+        self.preview_rows = 0
         self.actions = {}
         self.anchor = None
         self.text = ""
         self.preview = ""
         self.project = None
-        self.status = ("Подключение…", NOTICE)
+        self.stage = "Connecting…"
+        self.status = ("", NOTICE)
         self.ready = False
         self.stopped = False
         self.styles = styles
@@ -137,11 +143,17 @@ class View:
     def apply(self, event, value):
         if event == "record":
             self.records.append(value)
+            if self.layout_width is not None:
+                self.clear_preview_rows()
+                self.layout.extend(self.record_rows(value))
         elif event == "older":
             self.records[:0] = value
+            if self.layout_width is not None:
+                self.layout[:0] = [row for record in value for row in self.record_rows(record)]
         elif event == "reset":
             self.records.clear()
             self.layout.clear()
+            self.preview_rows = 0
             self.anchor = None
         elif event == "project":
             self.project = value
@@ -149,37 +161,50 @@ class View:
             self.preview = (self.preview + value)[-12000:]
         elif event == "stream_end":
             self.preview = ""
-        elif event in {"notice", "status", "error"}:
-            stages = {"planning": "Планирование…", "verification": "Проверка…",
-                      "tool": "Вызов инструмента…", "task": "Выполняется шаг задачи…"}
-            if event != "status" or value in stages:
-                self.status = (stages.get(value, value), ERROR if event == "error" else NOTICE)
+        elif event == "status":
+            stages = {"planning": "Planning…", "verification": "Checking…",
+                      "tool": "Running tool…", "task": "Running task…"}
+            self.stage = stages.get(value, self.stage)
+        elif event == "pending":
+            self.status = ("", NOTICE)
+            self.stage = "Waiting for Core…"
+            self.ready = False
+        elif event == "complete":
+            self.stage = ""
+            self.status = ("", NOTICE)
+        elif event in {"notice", "error"}:
+            self.stage = ""
+            self.status = (value, ERROR if event == "error" else NOTICE)
         elif event == "ready":
             self.ready = True
-            if self.status[0] in {"Подключение…", "Ожидание Core…"}:
-                self.status = ("", NOTICE)
+            self.stage = ""
         elif event == "stopped":
             self.stopped = True
 
+    def record_rows(self, record):
+        style = USER if record["role"] == "user" else CORE
+        for index, line in enumerate(wrap(record["content"], self.layout_width)):
+            yield (record["cursor"], index), line, style
+
+    def clear_preview_rows(self):
+        if self.preview_rows:
+            del self.layout[-self.preview_rows:]
+            self.preview_rows = 0
+
     def rows(self, width):
-        if width != self.layout_width:
-            self.layout.clear()
+        self.clear_preview_rows()
+        if self.layout_width != width:
             self.layout_width = width
-        rows = []
-        for record in self.records:
-            style = USER if record["role"] == "user" else CORE
-            cursor = record["cursor"]
-            if cursor not in self.layout:
-                self.layout[cursor] = [((cursor, index), line, style)
-                                       for index, line in enumerate(wrap(record["content"], width))]
-            rows.extend(self.layout[cursor])
+            self.layout = [row for record in self.records for row in self.record_rows(record)]
         if self.preview:
-            rows.extend(((None, index), line, CORE)
-                        for index, line in enumerate(wrap(self.preview, width)))
-        return rows
+            start = len(self.layout)
+            self.layout.extend(((None, index), line, CORE)
+                               for index, line in enumerate(wrap(self.preview, width)))
+            self.preview_rows = len(self.layout) - start
+        return self.layout
 
     def position(self, rows, visible):
-        last = max(0, len(rows) - visible)
+        last = max(0, len(rows) - max(1, visible))
         if self.anchor is None:
             return last
         cursor, line = self.anchor
@@ -197,7 +222,7 @@ class View:
     def draw(self):
         height, columns = self.screen.getmaxyx()
         width = max(1, columns - 1)
-        buttons = height >= 6 and width >= 24
+        buttons = height >= 6 and width >= 14
         visible = max(0, height - (4 if buttons else 3))
         self.actions.clear()
         rows = self.rows(width)
@@ -207,16 +232,17 @@ class View:
             if height < 4 or columns < 8:
                 self.put(0, "A1d05", NOTICE, width)
             else:
-                project = self.project if isinstance(self.project, str) else "общий"
+                project = self.project if isinstance(self.project, str) and self.project else "General"
                 self.put(0, f"A1d05 · {project}", NOTICE, width)
                 for y, (_, line, style) in enumerate(rows[start:start + visible], 1):
                     self.put(y, line, style, width)
                 if buttons:
                     row = height - 3
-                    self.put(row, "[Отправить]  [Назад]", NOTICE, width)
-                    self.actions[row] = ((range(0, 11), "\n"), (range(13, 20), "exit"))
+                    self.put(row, "[Send]  [Back]", NOTICE, width)
+                    self.actions[row] = ((range(0, 6), "\n"), (range(8, 14), "exit"))
                 status, style = self.status
-                self.put(height - 2, status or "PgUp/PgDn · /exit", style, width)
+                controls = "/exit · PgUp/PgDn History · End Latest" if width >= 38 else "/exit · PgUp/PgDn"
+                self.put(height - 2, status or self.stage or controls, style, width)
                 tail = list(wrap(self.text, width - 5))[-1]
                 self.put(height - 1, "a1d> " + tail, NORMAL, width)
             self.screen.refresh()
@@ -230,6 +256,8 @@ class View:
             self.commands.put((action, args))
 
     def control(self, key, rows, start, visible):
+        if key == "\x1b":
+            return False
         if key == curses.KEY_MOUSE:
             x, y, state = mouse_event()
             if clicked(state):
@@ -250,20 +278,21 @@ class View:
             if self.ready and message:
                 self.text = ""
                 if message == "/older":
-                    if rows:
+                    if rows and visible:
                         self.anchor = rows[start][0]
                     self.schedule(self.session.older)
                 elif message == "/sync":
                     self.schedule(self.session.sync)
                 else:
                     self.anchor = None
-                    self.status = ("Ожидание Core…", NOTICE)
+                    self.stage = "Waiting for Core…"
+                    self.status = ("", NOTICE)
                     self.schedule(self.session.send, message)
         elif key in ("\b", "\x7f", curses.KEY_BACKSPACE):
             self.text = self.text[:-1]
         elif key in (curses.KEY_UP, curses.KEY_PPAGE, curses.KEY_DOWN, curses.KEY_NPAGE,
                      curses.KEY_HOME, curses.KEY_END):
-            last = max(0, len(rows) - visible)
+            last = max(0, len(rows) - max(1, visible))
             shift = {curses.KEY_UP: -1, curses.KEY_PPAGE: -max(1, visible - 1),
                      curses.KEY_DOWN: 1, curses.KEY_NPAGE: max(1, visible - 1)}
             target = {curses.KEY_HOME: 0, curses.KEY_END: last}.get(key, start + shift.get(key, 0))
@@ -303,12 +332,11 @@ class View:
             self.commands.put(None)
 
 
-def fullscreen(session):
-    locale.setlocale(locale.LC_ALL, "")
+def fullscreen(screen, session, styles):
     events = queue.Queue()
     session.output = lambda event, value: events.put((event, value))
-    def display(screen):
-        with terminal_style(screen, 100) as styles:
-            return View(screen, session, events, styles).run()
-
-    return curses.wrapper(display)
+    screen.timeout(100)
+    try:
+        return View(screen, session, events, styles).run()
+    finally:
+        screen.timeout(-1)
